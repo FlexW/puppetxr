@@ -6,17 +6,10 @@ An OpenXR simulator runtime. Point any unmodified OpenXR app at it and get a sim
 headset and two controllers driven by keyboard and mouse, with the app's frames in a mirror
 window or offscreen. No headset, no service, no daemon.
 
+https://github.com/user-attachments/assets/dd4c7df0-27d5-49fe-9a7c-72225180f5c9
+
 Why and how it was built, and how the architecture works:
 [PuppetXR: An OpenXR Simulator for Humans and Agents](https://weilbach.dev/posts/puppetxr/).
-
-![The mirror window: both eyes of Meta's North Star in its ship's cabin, run from the Unity
-editor, with the simulator, device and log panels](docs/images/northstar-ui.png)
-
-<p align="center">
-<img src="docs/images/crypticcabinet-cabinet.png" alt="Cryptic Cabinet's time cabinet standing by the living room's window, a glowing letter on the floor under the left hand" width="49%">
-<img src="docs/images/crypticcabinet-layout.png" alt="Cryptic Cabinet's room layout panel and blue placement boxes around the TV, seen from the side" width="49%">
-<br><em>A synthetic room to simulate passthrough and mixed reality</em>
-</p>
 
 Agents working on this repository: read `AGENTS.md`.
 
