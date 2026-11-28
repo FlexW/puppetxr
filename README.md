@@ -6,6 +6,9 @@ An OpenXR simulator runtime. Point any unmodified OpenXR app at it and get a sim
 headset and two controllers driven by keyboard and mouse, with the app's frames in a mirror
 window or offscreen. No headset, no service, no daemon.
 
+Why and how it was built, and how the architecture works:
+[PuppetXR: An OpenXR Simulator for Humans and Agents](https://weilbach.dev/posts/puppetxr/).
+
 ![The mirror window: both eyes of Meta's North Star in its ship's cabin, run from the Unity
 editor, with the simulator, device and log panels](docs/images/northstar-ui.png)
 
