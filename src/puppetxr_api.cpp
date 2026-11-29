@@ -674,8 +674,43 @@ static PUPPETXR_Result api_point_hand (PUPPETXR_Device hand, uint32_t view, floa
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
     }
-    sim_point_hand(sim, sim_hand, view, u, v, ray ? grip_from_ray : sim_get_config(sim).aim_offset);
+    if (ray)
+    {
+        sim_point_hand(sim, sim_hand, view, u, v, grip_from_ray);
+    }
+    else
+    {
+        sim_aim_hand(sim, sim_hand, view, u, v, SIM_POINT_DISTANCE, 0.0f);
+    }
     return PUPPETXR_SUCCESS;
+}
+
+static PUPPETXR_Result aim_hand (PUPPETXR_Device hand, uint32_t view, float u, float v, float distance, float ahead)
+{
+    SIM_Device sim_hand = {};
+    const b8   point_ok = (u >= 0.0f && u <= 1.0f) && (v >= 0.0f && v <= 1.0f) && (distance > 0.0f && distance <= SIM_MAX_POINT_DISTANCE) && (ahead >= 0.0f && ahead <= 10.0f);
+    if (!device_from_api(hand, sim_hand) || sim_hand == SIM_Device::Head || view > 1 || !point_ok)
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    if (replaying())
+    {
+        return PUPPETXR_ERROR_REPLAYING;
+    }
+    oxr_lock();
+    defer { oxr_unlock(); };
+    SIM_Sim* sim = oxr_get_sim();
+    if (!sim)
+    {
+        return PUPPETXR_ERROR_NO_INSTANCE;
+    }
+    sim_aim_hand(sim, sim_hand, view, u, v, distance, ahead);
+    return PUPPETXR_SUCCESS;
+}
+
+static PUPPETXR_Result api_point_hand_at (PUPPETXR_Device hand, uint32_t view, float u, float v, float distance)
+{
+    return aim_hand(hand, view, u, v, distance, 0.0f);
 }
 
 // The same sim entry points as the mirror window's events
@@ -2704,28 +2739,26 @@ static PUPPETXR_Result command_point_hand (const JsonValue& request, API_Reply&,
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    f32 ahead = 0.0f;
+    f32 ahead    = 0.0f;
+    f32 distance = SIM_POINT_DISTANCE;
     if (json_find_float(request, "ahead", ahead) && !(ahead >= 0.0f && ahead <= 10.0f))
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    const b8 from_grip     = json_find_float(request, "grip_pitch", pitch);
-    Pose     grip_from_ray = { .position = {}, .orientation = zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, pitch * zm::DEG_TO_RAD) };
-    if (!from_grip)
+    if (json_find_float(request, "distance", distance, SIM_POINT_DISTANCE) && !(distance > 0.0f && distance <= SIM_MAX_POINT_DISTANCE))
     {
-        oxr_lock();
-        defer { oxr_unlock(); };
-        const SIM_Sim* sim = oxr_get_sim();
-        if (!sim)
-        {
-            return PUPPETXR_ERROR_NO_INSTANCE;
-        }
-        grip_from_ray = sim_get_config(sim).aim_offset;
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    const u32 view = cstr_equal(eye, "left") ? 0 : 1;
+    if (!json_find_float(request, "grip_pitch", pitch))
+    {
+        return aim_hand(device, view, u, v, distance, ahead);
     }
     // The ray's origin moved back along its +Z puts the hand that far ahead of the eye on the ray
-    grip_from_ray = zm::pose_mul(grip_from_ray, Pose{ .position = { 0.0f, 0.0f, ahead }, .orientation = { 0.0f, 0.0f, 0.0f, 1.0f } });
-    const PUPPETXR_Pose ray = { { grip_from_ray.position.x, grip_from_ray.position.y, grip_from_ray.position.z }, { grip_from_ray.orientation.x, grip_from_ray.orientation.y, grip_from_ray.orientation.z, grip_from_ray.orientation.w } };
-    return api_point_hand(device, cstr_equal(eye, "left") ? 0 : 1, u, v, &ray);
+    const Pose          pitched       = { .position = {}, .orientation = zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, pitch * zm::DEG_TO_RAD) };
+    const Pose          grip_from_ray = zm::pose_mul(pitched, Pose{ .position = { 0.0f, 0.0f, ahead }, .orientation = { 0.0f, 0.0f, 0.0f, 1.0f } });
+    const PUPPETXR_Pose ray           = { { grip_from_ray.position.x, grip_from_ray.position.y, grip_from_ray.position.z }, { grip_from_ray.orientation.x, grip_from_ray.orientation.y, grip_from_ray.orientation.z, grip_from_ray.orientation.w } };
+    return api_point_hand(device, view, u, v, &ray);
 }
 
 static PUPPETXR_Result command_key (const JsonValue& request, API_Reply&, API_Client&)
@@ -3459,6 +3492,8 @@ static usize api_table_size (u32 version)
         return offsetof(PUPPETXR_Api, load_model) + sizeof(void*);
     case 3:
         return offsetof(PUPPETXR_Api, get_gesture_state) + sizeof(void*);
+    case 4:
+        return offsetof(PUPPETXR_Api, point_hand_at) + sizeof(void*);
     default:
         return 0;
     }
@@ -3550,6 +3585,7 @@ PUPPETXR_Result puppetxr_get_api (uint32_t version, PUPPETXR_Api* out_api)
         .play_gesture             = api_play_gesture,
         .stop_gesture             = api_stop_gesture,
         .get_gesture_state        = api_get_gesture_state,
+        .point_hand_at            = api_point_hand_at,
     };
     memory_copy(out_api, &table, api_table_size(filled));
     return PUPPETXR_SUCCESS;

@@ -18230,6 +18230,54 @@ TEST_F(OxrHandTest, fb_mesh_skins_only_to_joints_of_metas_hand_skeleton)
     EXPECT_TRUE(wrist) << "the palm's capsules move with the wrist";
 }
 
+// A tracked hand's aim turns as the hand moves about the shoulder (docs/hand-motion.md, Aim), so
+// the aim space's velocities are the aim's own: they took the grip's, as if the aim were rigid on it
+TEST_F(OxrHandTest, a_tracked_hands_aim_space_moves_with_its_velocity)
+{
+    const XrActionSuggestedBinding binding = { grip, path("/user/hand/right/input/aim/pose") };
+    const XrInteractionProfileSuggestedBinding suggested = { .type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, .interactionProfile = path("/interaction_profiles/ext/hand_interaction_ext"), .countSuggestedBindings = 1, .suggestedBindings = &binding };
+    ASSERT_EQ(xr.xrSuggestInteractionProfileBindings(instance, &suggested), XR_SUCCESS);
+    attach();
+    begin_session();
+    SIM_Sim* sim = oxr_get_sim();
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    const Quat level = zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, 60.0f * zm::DEG_TO_RAD);
+    sim_set_device_pose(sim, SIM_Device::RightHand, { .position = { 0.15f, 1.3f, -0.4f }, .orientation = level });
+    frame();
+    // Sideways without turning: only the shoulder turns the aim
+    sim_set_device_pose(sim, SIM_Device::RightHand, { .position = { 0.16f, 1.3f, -0.4f }, .orientation = level });
+    const XrFrameState frame_state = frame();
+    ASSERT_EQ(sync(), XR_SUCCESS);
+
+    XrSpace                       space = XR_NULL_HANDLE;
+    const XrActionSpaceCreateInfo info  = { .type = XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = grip, .subactionPath = hands[1], .poseInActionSpace = { { 0, 0, 0, 1 }, { 0, 0, -0.5f } } };
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &space), XR_SUCCESS);
+    const XrSpace   floor    = reference_space(XR_REFERENCE_SPACE_TYPE_STAGE);
+    XrSpaceVelocity velocity = { .type = XR_TYPE_SPACE_VELOCITY };
+    XrSpaceLocation now      = { .type = XR_TYPE_SPACE_LOCATION, .next = &velocity };
+    XrSpaceLocation later    = { .type = XR_TYPE_SPACE_LOCATION };
+    const XrTime    step     = 5000000;
+    ASSERT_EQ(xr.xrLocateSpace(space, floor, frame_state.predictedDisplayTime, &now), XR_SUCCESS);
+    ASSERT_EQ(xr.xrLocateSpace(space, floor, frame_state.predictedDisplayTime + step, &later), XR_SUCCESS);
+    ASSERT_TRUE(velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT);
+
+    const f32  dt    = (f32)step * 1e-9f;
+    const Quat a     = { now.pose.orientation.x, now.pose.orientation.y, now.pose.orientation.z, now.pose.orientation.w };
+    const Quat b     = { later.pose.orientation.x, later.pose.orientation.y, later.pose.orientation.z, later.pose.orientation.w };
+    Quat       turn  = b * zm::conjugate(a);
+    turn             = turn.w < 0.0f ? -turn : turn;
+    const Vec3 omega = Vec3{ turn.x, turn.y, turn.z } * (2.0f / dt);
+    ASSERT_GT(zm::length(omega), 0.1f) << "the aim turns though the grip does not";
+    EXPECT_NEAR(velocity.angularVelocity.x, omega.x, 0.02f);
+    EXPECT_NEAR(velocity.angularVelocity.y, omega.y, 0.02f);
+    EXPECT_NEAR(velocity.angularVelocity.z, omega.z, 0.02f);
+    const Vec3 moved = Vec3{ later.pose.position.x - now.pose.position.x, later.pose.position.y - now.pose.position.y, later.pose.position.z - now.pose.position.z } / dt;
+    EXPECT_NEAR(velocity.linearVelocity.x, moved.x, 0.02f) << "the point 0.5 m along the ray sweeps with the aim";
+    EXPECT_NEAR(velocity.linearVelocity.y, moved.y, 0.02f);
+    EXPECT_NEAR(velocity.linearVelocity.z, moved.z, 0.02f);
+    EXPECT_EQ(xr.xrDestroySpace(space), XR_SUCCESS);
+}
+
 // Each hand gets its own interaction profile: a tracked hand serves ext/hand_interaction_ext
 // while the other one keeps its controller (spec 6.3.2, xrGetCurrentInteractionProfile per top level path)
 TEST_F(OxrHandTest, a_tracked_hand_switches_only_its_own_profile)

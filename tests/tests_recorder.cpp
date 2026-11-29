@@ -283,10 +283,18 @@ TEST_F(RecorderTest, a_poke_beside_the_buttons_records_nothing)
 }
 
 // The hand's aim ray from 15 cm in front of the panel to a point on it, where hand tracking sees
-// the hand; the panel faces +Z
+// the hand; the panel faces +Z. A tracked hand aims from its shoulder (docs/hand-motion.md, Aim),
+// so the ray takes the direction the hand can give it there
 static void aim_at (SIM_Sim* sim, const f32 (&target)[3], f32 dx, f32 dy)
 {
-    sim_set_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim, { { target[0] + dx, target[1] + dy, target[2] + 0.15f }, zm::QUAT_IDENTITY });
+    const Vec3 point = { target[0] + dx, target[1] + dy, target[2] };
+    Quat       ray   = zm::QUAT_IDENTITY;
+    for (u32 round = 0; round < 4; round++)
+    {
+        const Vec3 back = zm::rotate(ray, { 0.0f, 0.0f, 0.15f }) * (1.0f / zm::rotate(ray, { 0.0f, 0.0f, 1.0f }).z);
+        sim_set_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim, { point + back, ray });
+        ray = sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim).orientation;
+    }
 }
 
 static void pinch (SIM_Sim* sim, f32 strength)

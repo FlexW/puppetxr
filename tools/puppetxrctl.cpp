@@ -78,9 +78,10 @@ static const char* ctl_usage =
     "  profiler start <path> | stop         a zone profile capture into a Chrome trace (docs/profiling.md)\n"
     "  mode [body|head|left|right]          the profiles that were the control modes\n"
     "  reset [hands]                        head and hands to their start poses, or hands in front of the head\n"
-    "  point left|right <u> <v> [left|right] [grip <pitch>] [ahead <m>]  aim from an eye through (u, v) of its image,\n"
-    "                                       0 0 top left; the aim pose, or the grip turned pitch degrees up (OVRPlugin:\n"
-    "                                       grip -60); ahead starts the ray that far along it from the eye\n"
+    "  point left|right <u> <v> [left|right] [grip <pitch>] [ahead <m>] [at <m>]  aim from an eye through (u, v) of\n"
+    "                                       its image, 0 0 top left; the aim pose, or the grip turned pitch degrees up\n"
+    "                                       (OVRPlugin: grip -60); ahead starts the ray that far along it from the eye; a\n"
+    "                                       tracked hand aims from the shoulder and hits (u, v) at m metres (default 1)\n"
     "  key <name> down|up                   press or release a key as a person would, names as in docs/config.md\n"
     "  mouse <dx> <dy>                      relative mouse motion in pixels; turns as the captured mouse does\n"
     "  mirror left|right|both\n"
@@ -1181,7 +1182,7 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
     {
         append(out, size, ",\"cmd\":\"%s\"", count == 1 ? "reset_poses" : "reset_hands");
     }
-    else if (cstr_equal(command, "point") && count >= 4 && count <= 9)
+    else if (cstr_equal(command, "point") && count >= 4 && count <= 11)
     {
         f32 u = 0.0f;
         f32 v = 0.0f;
@@ -1192,7 +1193,7 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
         u32 next = 4;
         append(out, size, ",\"cmd\":\"point_hand\"");
         append_string(out, size, "device", words[1]);
-        if (next < count && !cstr_equal(words[next], "grip") && !cstr_equal(words[next], "ahead"))
+        if (next < count && !cstr_equal(words[next], "grip") && !cstr_equal(words[next], "ahead") && !cstr_equal(words[next], "at"))
         {
             append_string(out, size, "eye", words[next++]);
         }
@@ -1214,6 +1215,16 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
                 return false;
             }
             append(out, size, ",\"ahead\":%.9g", (f64)ahead);
+            next += 2;
+        }
+        if (next + 1 < count && cstr_equal(words[next], "at"))
+        {
+            f32 distance = 0.0f;
+            if (!parse_float(words[next + 1], distance))
+            {
+                return false;
+            }
+            append(out, size, ",\"distance\":%.9g", (f64)distance);
             next += 2;
         }
         if (next != count)

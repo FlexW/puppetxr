@@ -313,6 +313,7 @@ struct SIM_DevicePreset
     u32            view_height;
     f32            refresh_rates[SIM_MAX_REFRESH_RATES];
     u32            refresh_rates_count;
+    SIM_HandAim    hand_aim;
 };
 
 // An engine plugin that needs the runtime to bend the spec, recognised by its library
@@ -331,13 +332,24 @@ struct SIM_KnownModule
 // Statics
 //
 
+// Fitted to the aim poses a Quest 3 reported for tracked hands in 43 takes of both hands
+// (docs/hand-motion.md, Aim): 2.9 degrees off at the median, 5.9 at the 90th percentile. Meta's
+// other headsets run the same hand tracking but were not measured
+static const SIM_HandAim sim_quest_hand_aim = {
+    .model          = SIM_HandAimModel::Pivot,
+    .origin         = { -0.005f, -0.061f, -0.064f },
+    .pivot          = { 0.18f, -0.24f, 0.08f },
+    .hand_weight    = 0.3f,
+    .hand_direction = { 0.283f, -0.355f, -0.891f },
+};
+
 // System names and XR_META_headset_id ids of Meta's PC runtime; OVRPlugin 207 knows each model
 // by its id (an unknown one is a Quest 2 to it). The field of view stays the config's (docs/config.md)
 static const SIM_DevicePreset sim_device_presets[] = {
-    { .name = "quest3",   .system_name = "Meta Quest 3",   .headset_id = { 0x64, 0x09, 0xe3, 0xb3, 0x50, 0x89, 0x4e, 0xd6, 0x86, 0x8e, 0xaa, 0xed, 0x82, 0xda, 0x36, 0x76 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1680, .view_height = 1760, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4 },
-    { .name = "quest3s",  .system_name = "Meta Quest 3S",  .headset_id = { 0x8c, 0x2e, 0xc4, 0x47, 0xac, 0x73, 0x41, 0x9f, 0x90, 0x96, 0x36, 0xa7, 0x72, 0x33, 0x78, 0x62 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4 },
-    { .name = "quest2",   .system_name = "Oculus Quest2",  .headset_id = { 0x52, 0x50, 0x78, 0xa5, 0x5a, 0xab, 0x4d, 0xc9, 0xb8, 0x02, 0x1e, 0xbd, 0x6c, 0x7c, 0xff, 0xf4 }, .controller = SIM_Controller::OculusTouch,   .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4 },
-    { .name = "questpro", .system_name = "Meta Quest Pro", .headset_id = { 0x99, 0x09, 0x86, 0xc7, 0x9b, 0xad, 0x47, 0x5f, 0x89, 0x83, 0xc1, 0xc7, 0xbd, 0x49, 0xad, 0x51 }, .controller = SIM_Controller::MetaTouchPro,  .view_width = 1800, .view_height = 1920, .refresh_rates = { 72.0f, 90.0f },                .refresh_rates_count = 2 },
+    { .name = "quest3",   .system_name = "Meta Quest 3",   .headset_id = { 0x64, 0x09, 0xe3, 0xb3, 0x50, 0x89, 0x4e, 0xd6, 0x86, 0x8e, 0xaa, 0xed, 0x82, 0xda, 0x36, 0x76 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1680, .view_height = 1760, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "quest3s",  .system_name = "Meta Quest 3S",  .headset_id = { 0x8c, 0x2e, 0xc4, 0x47, 0xac, 0x73, 0x41, 0x9f, 0x90, 0x96, 0x36, 0xa7, 0x72, 0x33, 0x78, 0x62 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "quest2",   .system_name = "Oculus Quest2",  .headset_id = { 0x52, 0x50, 0x78, 0xa5, 0x5a, 0xab, 0x4d, 0xc9, 0xb8, 0x02, 0x1e, 0xbd, 0x6c, 0x7c, 0xff, 0xf4 }, .controller = SIM_Controller::OculusTouch,   .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "questpro", .system_name = "Meta Quest Pro", .headset_id = { 0x99, 0x09, 0x86, 0xc7, 0x9b, 0xad, 0x47, 0x5f, 0x89, 0x83, 0xc1, 0xc7, 0xbd, 0x49, 0xad, 0x51 }, .controller = SIM_Controller::MetaTouchPro,  .view_width = 1800, .view_height = 1920, .refresh_rates = { 72.0f, 90.0f },                .refresh_rates_count = 2, .hand_aim = sim_quest_hand_aim },
 };
 
 // Meta's USB vendor id, which its runtime reports for every headset
@@ -1167,6 +1179,9 @@ static b8 prop_model_loaded (SIM_Sim* sim, const SIM_Prop& prop)
 //
 
 static const Vec3 SIM_PALM_FROM_HANDLE        = { 0.0f, 0.025f, 0.015f };    // palm joint behind and above a held handle, in the palm frame
+// How far from its pivot a person pointing holds a hand's aim: the takes put it 27 to 44 cm away
+// at the median, the lower with the elbow resting
+static const f32  SIM_POINT_REACH             = 0.4f;
 #define SIM_HELD_GRAB                           0.7f  // a held controller keeps the fingers at least this curled
 #define SIM_HELD_PINCH                          0.35f
 
@@ -3021,6 +3036,71 @@ static b8 depth_raycast_from_name (const char* name, SIM_DepthRaycast& out_rayca
     return false;
 }
 
+static b8 hand_aim_model_from_name (const char* name, SIM_HandAimModel& out_model)
+{
+    if (cstr_equal(name, "grip"))
+    {
+        out_model = SIM_HandAimModel::Grip;
+        return true;
+    }
+    if (cstr_equal(name, "pivot"))
+    {
+        out_model = SIM_HandAimModel::Pivot;
+        return true;
+    }
+    return false;
+}
+
+// hands.aim: "quest3", "grip", or an object of the SIM_HandAim fields on top of the current ones
+static void read_hand_aim (const JsonValue& value, SIM_HandAim& aim)
+{
+    char name[16] = {};
+    if (json_is_string(value))
+    {
+        json_as_string(value, name, nullptr, sizeof(name));
+        if (cstr_equal(name, "quest3"))
+        {
+            aim = sim_quest_hand_aim;
+        }
+        else if (cstr_equal(name, "grip"))
+        {
+            aim.model = SIM_HandAimModel::Grip;
+        }
+        else
+        {
+            LOG_WARNING("Config: hands.aim is quest3, grip or an object (docs/config.md)");
+        }
+        return;
+    }
+    if (!json_is_object(value))
+    {
+        if (json_is_valid(value))
+        {
+            LOG_WARNING("Config: hands.aim is quest3, grip or an object (docs/config.md)");
+        }
+        return;
+    }
+    SIM_HandAim read = aim;
+    if (json_find_string(value, "model", name, nullptr, sizeof(name)) && !hand_aim_model_from_name(name, read.model))
+    {
+        LOG_WARNING("Config: hands.aim.model is grip or pivot, not '%s'", name);
+    }
+    read_vec3(json_find(value, "origin"), read.origin);
+    read_vec3(json_find(value, "pivot"), read.pivot);
+    json_find_float(value, "hand_weight", read.hand_weight, read.hand_weight);
+    read_vec3(json_find(value, "hand_direction"), read.hand_direction);
+    if (zm::length(read.hand_direction) > 1e-3f)
+    {
+        read.hand_direction = zm::normalize(read.hand_direction);
+    }
+    if (!sim_hand_aim_valid(read))
+    {
+        LOG_WARNING("Config: hands.aim out of range, kept as it was (docs/config.md)");
+        return;
+    }
+    aim = read;
+}
+
 static void read_depth_model (const JsonValue& value, SIM_DepthModel& model)
 {
     char name[16] = {};
@@ -3386,6 +3466,7 @@ b8 sim_parse_config (SIM_Config& config, const char* json)
     const JsonValue hands = json_find(root, "hands");
     json_find_float(hands, "tracking_fov_degrees", config.hand_tracking_fov_degrees, config.hand_tracking_fov_degrees);
     config.hand_tracking_fov_degrees = zm::clamp(config.hand_tracking_fov_degrees, 1.0f, 360.0f);
+    read_hand_aim(json_find(hands, "aim"), config.hand_aim);
 
     const JsonValue body_tracking = json_find(root, "body_tracking");
     u64             period_ms     = (u64)config.skeleton_change_period_ns / 1000000;
@@ -4146,6 +4227,33 @@ u16 sim_depth_sensor_texel (const SIM_DepthModel& model, u64 capture, u32 view, 
     return noisy_depth(model, near, traced, n0, n1, ty);
 }
 
+static b8 vec3_finite (const Vec3& v)
+{
+    return zm::is_finite(v.x) && zm::is_finite(v.y) && zm::is_finite(v.z);
+}
+
+b8 sim_hand_aim_valid (const SIM_HandAim& aim)
+{
+    const b8 model     = aim.model == SIM_HandAimModel::Grip || aim.model == SIM_HandAimModel::Pivot;
+    const b8 origin    = vec3_finite(aim.origin) && zm::length(aim.origin) <= SIM_MAX_HAND_AIM_ORIGIN;
+    const b8 pivot     = vec3_finite(aim.pivot) && zm::abs(aim.pivot.x) <= SIM_MAX_HAND_AIM_PIVOT && zm::abs(aim.pivot.y) <= SIM_MAX_HAND_AIM_PIVOT && zm::abs(aim.pivot.z) <= SIM_MAX_HAND_AIM_PIVOT;
+    const b8 weight    = aim.hand_weight >= 0.0f && aim.hand_weight <= 1.0f;
+    const b8 direction = vec3_finite(aim.hand_direction) && zm::abs(zm::length(aim.hand_direction) - 1.0f) <= 1e-3f;
+    return model && origin && pivot && weight && direction;
+}
+
+const char* sim_hand_aim_model_name (SIM_HandAimModel model)
+{
+    switch (model)
+    {
+    case SIM_HandAimModel::Grip:
+        return "grip";
+    case SIM_HandAimModel::Pivot:
+        return "pivot";
+    }
+    return "";
+}
+
 b8 sim_apply_device (SIM_Config& config, const char* name)
 {
     for (const SIM_DevicePreset& preset : sim_device_presets)
@@ -4163,6 +4271,7 @@ b8 sim_apply_device (SIM_Config& config, const char* name)
         config.view_height = preset.view_height;
         memory_copy(config.refresh_rates, preset.refresh_rates, sizeof(config.refresh_rates));
         config.refresh_rates_count = preset.refresh_rates_count;
+        config.hand_aim            = preset.hand_aim;
         return true;
     }
     return false;
@@ -4329,7 +4438,7 @@ void sim_apply_state (SIM_Config& config, const SIM_State& state)
     LOG_INFO("Config: room '%s' from the last choice in the UI", state.room[0] ? state.room : "none");
 }
 
-static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM_HandPose kind);
+static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, const Pose& head, SIM_HandPose kind);
 
 //
 // Gestures (docs/hand-motion.md)
@@ -4826,7 +4935,7 @@ static void gesture_env (const SIM_Sim* sim, SIM_GestureEnv& out)
     {
         for (u32 a = 0; a < SIM_GESTURE_ANCHORS; a++)
         {
-            out.anchors[h][a] = hand_pose(sim, hand_device(h), sim->devices[(u32)hand_device(h)].pose, sim_gesture_anchors[a]).position;
+            out.anchors[h][a] = hand_pose(sim, hand_device(h), sim->devices[(u32)hand_device(h)].pose, head, sim_gesture_anchors[a]).position;
         }
     }
 }
@@ -5277,7 +5386,7 @@ static void update_gestures (SIM_Sim* sim)
             step.began     = true;
             step.from_shaped = sim_get_hand_shape(sim, hand, step.from_shape);
             step.from_palm = sim->devices[(u32)hand].pose.orientation * palm_in_grip(sim, hand);
-            step.from      = hand_pose(sim, hand, sim->devices[(u32)hand].pose, anchor).position;
+            step.from      = hand_pose(sim, hand, sim->devices[(u32)hand].pose, sim->devices[(u32)SIM_Device::Head].pose, anchor).position;
         }
         const f32 u = step.duration > 0 ? zm::clamp((f32)((f64)(t - start) / (f64)step.duration), 0.0f, 1.0f) : 1.0f;
         const f32 e = gesture_ease(step.ease, u);
@@ -5323,7 +5432,7 @@ static void update_gestures (SIM_Sim* sim)
                     }
                 }
                 Pose       grip  = sim->devices[(u32)hand].pose;
-                const Vec3 now   = hand_pose(sim, hand, grip, anchor).position;
+                const Vec3 now   = hand_pose(sim, hand, grip, sim->devices[(u32)SIM_Device::Head].pose, anchor).position;
                 grip.position    = grip.position + (at - now);
                 sim_set_device_pose(sim, hand, grip);
             }
@@ -5624,14 +5733,70 @@ static Pose reference_pose (const Pose& head, const Pose& local_origin, const Po
     return zm::POSE_IDENTITY;
 }
 
-static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM_HandPose kind)
+// The palm joint of an open hand on the grip, as wrist_in_grip places it
+static Pose palm_on_grip (SIM_Device hand, const Pose& grip)
 {
+    const Quat palm = hand == SIM_Device::LeftHand ? SIM_LEFT_PALM_IN_GRIP : SIM_RIGHT_PALM_IN_GRIP;
+    return zm::pose_mul(grip, { zm::rotate(palm, SIM_PALM_FROM_HANDLE), palm });
+}
+
+static Vec3 mirrored (Vec3 v, b8 left)
+{
+    return left ? Vec3{ -v.x, v.y, v.z } : v;
+}
+
+// The head turned only about up. Looking straight down the top of the head points where the body
+// faces, looking straight up away from it
+static Pose head_yaw (const Pose& head)
+{
+    const Vec3 look    = zm::rotate(head.orientation, { 0.0f, 0.0f, -1.0f });
+    Vec3       forward = { look.x, 0.0f, look.z };
+    if (zm::length(forward) < 1e-4f)
+    {
+        const Vec3 top = zm::rotate(head.orientation, { 0.0f, look.y < 0.0f ? 1.0f : -1.0f, 0.0f });
+        forward        = { top.x, 0.0f, top.z };
+    }
+    forward = zm::length(forward) > 1e-4f ? zm::normalize(forward) : Vec3{ 0.0f, 0.0f, -1.0f };
+    return { head.position, zm::quat_look_rotation(forward, { 0.0f, 1.0f, 0.0f }) };
+}
+
+static b8 pivot_aims (const SIM_Sim* sim, SIM_Device hand)
+{
+    return sim->devices[(u32)hand].source == SIM_HandSource::Hand && sim->config.hand_aim.model == SIM_HandAimModel::Pivot;
+}
+
+static Vec3 aim_pivot (const SIM_HandAim& aim, b8 left, const Pose& head)
+{
+    return zm::transform_point(head_yaw(head), mirrored(aim.pivot, left));
+}
+
+// A Quest 3 keeps the back of the right hand up in its aim pose, the palm of the left one
+static Vec3 aim_up_in_palm (b8 left)
+{
+    return { 0.0f, left ? -1.0f : 1.0f, 0.0f };
+}
+
+static Pose pivot_aim (const SIM_HandAim& aim, b8 left, const Pose& palm, const Pose& head)
+{
+    const Vec3 origin  = zm::transform_point(palm, mirrored(aim.origin, left));
+    const Vec3 along   = zm::rotate(palm.orientation, mirrored(aim.hand_direction, left));
+    const Vec3 from    = origin - aim_pivot(aim, left, head);
+    const Vec3 body    = zm::length(from) > 1e-4f ? zm::normalize(from) : along;
+    const Vec3 mixed   = body * (1.0f - aim.hand_weight) + along * aim.hand_weight;
+    const Vec3 forward = zm::length(mixed) > 1e-4f ? zm::normalize(mixed) : along;
+    return { origin, zm::quat_look_rotation(forward, zm::rotate(palm.orientation, aim_up_in_palm(left))) };
+}
+
+static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, const Pose& head, SIM_HandPose kind)
+{
+    const b8 pivot = pivot_aims(sim, hand);
+    const b8 left  = hand == SIM_Device::LeftHand;
     switch (kind)
     {
     case SIM_HandPose::Grip:
         return grip;
     case SIM_HandPose::Aim:
-        return zm::pose_mul(grip, sim->config.aim_offset);
+        return pivot ? pivot_aim(sim->config.hand_aim, left, palm_on_grip(hand, grip), head) : zm::pose_mul(grip, sim->config.aim_offset);
     case SIM_HandPose::Palm:
         return zm::pose_mul(grip, sim->config.palm_offset);
     case SIM_HandPose::Pinch:
@@ -5647,7 +5812,45 @@ static Pose hand_pose (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SI
         return index;
     }
     const Vec3 between = (joints.poses[(u32)SIM_HandJoint::ThumbTip].position + index.position) * 0.5f;
-    return { between, zm::pose_mul(grip, sim->config.aim_offset).orientation };
+    const Quat aimed   = pivot ? pivot_aim(sim->config.hand_aim, left, palm_on_grip(hand, grip), head).orientation : zm::pose_mul(grip, sim->config.aim_offset).orientation;
+    return { between, aimed };
+}
+
+// The grip that puts a pivot aim's `point`, a point in the palm joint's frame, on target's
+// position and the aim's direction along target's -Z, the palm turned about it by target's up. A
+// direction the pivot leaves out of the palm's reach gets the nearest one
+static Pose grip_under_pivot_aim (const SIM_Sim* sim, SIM_Device hand, const Pose& head, Vec3 point, const Pose& target)
+{
+    const SIM_HandAim& aim    = sim->config.hand_aim;
+    const b8           left   = hand == SIM_Device::LeftHand;
+    const Vec3         origin = mirrored(aim.origin, left);
+    const Vec3         pivot  = aim_pivot(aim, left, head);
+    const Vec3         dir    = zm::rotate(target.orientation, { 0.0f, 0.0f, -1.0f });
+    const Vec3         up     = zm::rotate(target.orientation, { 0.0f, 1.0f, 0.0f });
+    const Quat         local  = zm::quat_look_rotation(mirrored(aim.hand_direction, left), aim_up_in_palm(left));
+    const f32          w      = aim.hand_weight;
+    Quat               palm   = palm_on_grip(hand, sim->devices[(u32)hand].pose).orientation;
+    // The origin moves with the palm's turn unless it is the point placed; four rounds settle it
+    for (u32 round = 0; round < 4; round++)
+    {
+        const Vec3 at    = target.position + zm::rotate(palm, origin - point);
+        const Vec3 from  = at - pivot;
+        const Vec3 body  = zm::length(from) > 1e-4f ? zm::normalize(from) : dir;
+        Vec3       along = dir;
+        if (w > 1e-4f)
+        {
+            // along = (k dir - (1 - w) body) / w with |along| = 1
+            const f32  b      = (1.0f - w) * zm::dot(body, dir);
+            const f32  square = b * b - (1.0f - w) * (1.0f - w) + w * w;
+            const f32  k      = square > 0.0f ? b + zm::sqrt(square) : b;
+            const Vec3 v      = dir * k - body * (1.0f - w);
+            along             = zm::length(v) > 1e-4f ? zm::normalize(v) : dir;
+        }
+        palm = zm::normalize(zm::quat_look_rotation(along, up) * zm::conjugate(local));
+    }
+    const Pose palm_pose = { target.position - zm::rotate(palm, point), palm };
+    const Pose on_grip   = zm::pose_relative(sim->devices[(u32)hand].pose, palm_on_grip(hand, sim->devices[(u32)hand].pose));
+    return zm::pose_mul(palm_pose, zm::pose_inverse(on_grip));
 }
 
 static void view_pose (const SIM_Sim* sim, const Pose& head, u32 view, Pose& out_pose, Fov& out_fov)
@@ -6060,7 +6263,7 @@ Pose sim_get_hand_pose (const SIM_Sim* sim, SIM_Device hand, SIM_HandPose kind)
         ASSERT_MSG(false, "device %u is not a hand", (u32)hand);
         return zm::POSE_IDENTITY;
     }
-    return hand_pose(sim, hand, sim->devices[(u32)hand].pose, kind);
+    return hand_pose(sim, hand, sim->devices[(u32)hand].pose, sim->devices[(u32)SIM_Device::Head].pose, kind);
 }
 
 void sim_set_hand_pose (SIM_Sim* sim, SIM_Device hand, SIM_HandPose kind, const Pose& pose)
@@ -6071,8 +6274,30 @@ void sim_set_hand_pose (SIM_Sim* sim, SIM_Device hand, SIM_HandPose kind, const 
         ASSERT_MSG(false, "device %u is not a hand", (u32)hand);
         return;
     }
-    const Pose offset = zm::pose_relative(sim->devices[(u32)hand].pose, hand_pose(sim, hand, sim->devices[(u32)hand].pose, kind));
+    const Pose grip = sim->devices[(u32)hand].pose;
+    const Pose head = sim->devices[(u32)SIM_Device::Head].pose;
+    if (pivot_aims(sim, hand) && (kind == SIM_HandPose::Aim || kind == SIM_HandPose::Pinch))
+    {
+        const Pose palm  = palm_on_grip(hand, grip);
+        const Vec3 point = kind == SIM_HandPose::Aim ? mirrored(sim->config.hand_aim.origin, hand == SIM_Device::LeftHand) : zm::transform_point(zm::pose_inverse(palm), hand_pose(sim, hand, grip, head, kind).position);
+        sim_set_device_pose(sim, hand, grip_under_pivot_aim(sim, hand, head, point, pose));
+        return;
+    }
+    const Pose offset = zm::pose_relative(grip, hand_pose(sim, hand, grip, head, kind));
     sim_set_device_pose(sim, hand, zm::pose_mul(pose, zm::pose_inverse(offset)));
+}
+
+// The eye of a view and its ray through (u, v) of the view's image, 0 0 top left
+static Pose view_ray (const SIM_Sim* sim, u32 view, f32 u, f32 v)
+{
+    Pose eye = {};
+    Fov  fov = {};
+    sim_get_view(sim, view, eye, fov);
+    const f32  x       = zm::lerp(zm::tan(fov.angle_left), zm::tan(fov.angle_right), u);
+    const f32  y       = zm::lerp(zm::tan(fov.angle_up), zm::tan(fov.angle_down), v);
+    const Vec3 forward = zm::rotate(eye.orientation, { x, y, -1.0f });
+    const Vec3 up      = zm::rotate(eye.orientation, { 0.0f, 1.0f, 0.0f });
+    return { .position = eye.position, .orientation = zm::quat_look_rotation(forward, up) };
 }
 
 void sim_point_hand (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, const Pose& ray)
@@ -6083,15 +6308,34 @@ void sim_point_hand (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, cons
         ASSERT_MSG(false, "device %u is not a hand or view %u is invalid", (u32)hand, view);
         return;
     }
-    Pose eye = {};
-    Fov  fov = {};
-    sim_get_view(sim, view, eye, fov);
-    const f32  x       = zm::lerp(zm::tan(fov.angle_left), zm::tan(fov.angle_right), u);
-    const f32  y       = zm::lerp(zm::tan(fov.angle_up), zm::tan(fov.angle_down), v);
-    const Vec3 forward = zm::rotate(eye.orientation, { x, y, -1.0f });
-    const Vec3 up      = zm::rotate(eye.orientation, { 0.0f, 1.0f, 0.0f });
-    const Pose target  = { .position = eye.position, .orientation = zm::quat_look_rotation(forward, up) };
-    sim_set_device_pose(sim, hand, zm::pose_mul(target, zm::pose_inverse(ray)));
+    sim_set_device_pose(sim, hand, zm::pose_mul(view_ray(sim, view, u, v), zm::pose_inverse(ray)));
+}
+
+void sim_aim_hand (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, f32 distance, f32 ahead)
+{
+    ASSERT(sim);
+    if (!is_hand(hand) || view >= sim_view_count(sim) || !(distance > 0.0f && distance <= SIM_MAX_POINT_DISTANCE))
+    {
+        ASSERT_MSG(false, "device %u is not a hand, view %u is invalid or distance %f out of range", (u32)hand, view, (f64)distance);
+        return;
+    }
+    if (!pivot_aims(sim, hand))
+    {
+        // The ray's start moved back along its +Z puts the hand that far ahead of the eye on the ray
+        sim_point_hand(sim, hand, view, u, v, zm::pose_mul(sim->config.aim_offset, Pose{ .position = { 0.0f, 0.0f, ahead }, .orientation = zm::QUAT_IDENTITY }));
+        return;
+    }
+    const b8   left   = hand == SIM_Device::LeftHand;
+    const Pose eye    = view_ray(sim, view, u, v);
+    const Vec3 point  = zm::transform_point(eye, { 0.0f, 0.0f, -distance });
+    const Vec3 pivot  = aim_pivot(sim->config.hand_aim, left, sim->devices[(u32)SIM_Device::Head].pose);
+    const Vec3 to     = point - pivot;
+    const f32  length = zm::length(to);
+    const Vec3 dir    = length > 1e-4f ? to / length : zm::rotate(eye.orientation, { 0.0f, 0.0f, -1.0f });
+    const Vec3 start  = pivot + dir * zm::min(SIM_POINT_REACH, 0.5f * length);
+    // The palm faces down, as a person points: the aim keeps the back of the right hand up
+    const Pose target = { start, zm::quat_look_rotation(dir, { 0.0f, left ? -1.0f : 1.0f, 0.0f }) };
+    sim_set_device_pose(sim, hand, grip_under_pivot_aim(sim, hand, sim->devices[(u32)SIM_Device::Head].pose, mirrored(sim->config.hand_aim.origin, left), target));
 }
 
 SIM_InputValue sim_get_input (const SIM_Sim* sim, SIM_Device device, SIM_Input input)
@@ -8302,7 +8546,42 @@ Pose sim_sample_hand_pose (const SIM_Sim* sim, const SIM_Sample& sample, SIM_Dev
         ASSERT_MSG(false, "device %u is not a hand", (u32)hand);
         return zm::POSE_IDENTITY;
     }
-    return hand_pose(sim, hand, sample.devices[(u32)hand].pose, kind);
+    return hand_pose(sim, hand, sample.devices[(u32)hand].pose, sample.devices[(u32)SIM_Device::Head].pose, kind);
+}
+
+b8 sim_sample_hand_velocity (const SIM_Sim* sim, const SIM_Sample& sample, SIM_Device hand, SIM_HandPose kind, Vec3& out_linear, Vec3& out_angular)
+{
+    ASSERT(sim);
+    out_linear  = {};
+    out_angular = {};
+    if (!is_hand(hand))
+    {
+        ASSERT_MSG(false, "device %u is not a hand", (u32)hand);
+        return false;
+    }
+    if (!pivot_aims(sim, hand) || (kind != SIM_HandPose::Aim && kind != SIM_HandPose::Pinch))
+    {
+        return false;
+    }
+    // The pose a millisecond before and after, the grip and the head moved along their velocities
+    const f32       step        = 1e-3f;
+    SIM_DeviceState grip_before = sample.devices[(u32)hand];
+    SIM_DeviceState grip_after  = grip_before;
+    SIM_DeviceState head_before = sample.devices[(u32)SIM_Device::Head];
+    SIM_DeviceState head_after  = head_before;
+    extrapolate(grip_before, -step);
+    extrapolate(grip_after, step);
+    extrapolate(head_before, -step);
+    extrapolate(head_after, step);
+    const Pose before = hand_pose(sim, hand, grip_before.pose, head_before.pose, kind);
+    const Pose after  = hand_pose(sim, hand, grip_after.pose, head_after.pose, kind);
+    Quat       turn   = after.orientation * zm::conjugate(before.orientation);
+    turn              = turn.w < 0.0f ? -turn : turn;
+    const Vec3 axis   = { turn.x, turn.y, turn.z };
+    const f32  sine   = zm::length(axis);
+    out_linear        = (after.position - before.position) / (2.0f * step);
+    out_angular       = sine > 1e-9f ? axis * (2.0f * zm::atan2(sine, turn.w) / (sine * 2.0f * step)) : Vec3{};
+    return true;
 }
 
 void sim_sample_view (const SIM_Sim* sim, const SIM_Sample& sample, u32 view, Pose& out_pose, Fov& out_fov)

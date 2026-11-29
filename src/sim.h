@@ -851,6 +851,29 @@ enum class SIM_DepthRaycast : u32
     Mesh,  // the global mesh exactly, at the display time, where either eye sees
 };
 
+#define SIM_MAX_HAND_AIM_ORIGIN  0.5f   // metres from the palm joint
+#define SIM_MAX_HAND_AIM_PIVOT   2.0f   // metres from the head along each axis
+#define SIM_POINT_DISTANCE       1.0f   // metres sim_aim_hand aims a pivot aim at when given none
+#define SIM_MAX_POINT_DISTANCE   100.0f
+
+// Where a tracked hand's aim pose comes from (docs/hand-motion.md, Aim). Hands holding a
+// controller always aim with aim_offset. Model names are part of the config
+enum class SIM_HandAimModel : u32
+{
+    Grip,  // the grip times aim_offset, as a controller aims
+    Pivot, // a ray from a point the body carries through a point the hand carries, as a Quest 3 aims
+};
+
+// Of the right hand; the left one mirrors x
+struct SIM_HandAim
+{
+    SIM_HandAimModel model;
+    Vec3             origin;         // where the ray starts, in the palm joint's frame
+    Vec3             pivot;          // the point it comes from, in the head's frame turned only about up: x right, y up, z back
+    f32              hand_weight;    // how much of its direction the palm sets: 0 from the pivot through the origin, 1 along hand_direction
+    Vec3             hand_direction; // unit, in the palm joint's frame
+};
+
 struct SIM_DepthModel
 {
     u32 width;            // of each view's image
@@ -915,6 +938,7 @@ struct SIM_Config
     SIM_DeviceConfig devices[(u32)SIM_Device::Count];
     Pose             aim_offset;
     Pose             palm_offset;
+    SIM_HandAim      hand_aim;
 
     f32              move_speed;       // m/s
     f32              look_sensitivity; // rad/pixel
@@ -1014,7 +1038,9 @@ b8                sim_parse_config           (SIM_Config& config, const char* js
 b8                sim_load_config            (SIM_Config& config, const char* path); // file on top of the current contents
 void              sim_apply_env              (SIM_Config& config);
 b8                sim_find_config_path       (char* out_path, usize out_size);
-b8                sim_apply_device           (SIM_Config& config, const char* name); // a headset preset's name, ids, controller, eye size and rates; false and unchanged for an unknown one
+b8                sim_apply_device           (SIM_Config& config, const char* name); // a headset preset's name, ids, controller, eye size, rates and hand aim; false and unchanged for an unknown one
+b8                sim_hand_aim_valid         (const SIM_HandAim& aim); // within the ranges the config allows
+const char*       sim_hand_aim_model_name    (SIM_HandAimModel model);  // "grip", "pivot"
 u32               sim_device_count           ();
 const char*       sim_device_name            (u32 index);
 const char*       sim_apply_known_modules    (SIM_Config& config, b8 (*loaded)(const char* module)); // defaults of the loaded known modules; returns the first or null
@@ -1080,6 +1106,11 @@ void              sim_set_hand_pose          (SIM_Sim* sim, SIM_Device hand, SIM
 // Moves the grip so `ray`, a pose in grip space looking down its -Z, starts at the view's eye and
 // passes through (u, v) of its image, 0 0 top left and 1 1 bottom right
 void              sim_point_hand             (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, const Pose& ray);
+// Moves the hand so its aim pose passes through the point `distance` metres from the view's eye
+// that (u, v) of its image shows. An aim the grip carries rigidly lies on the eye's ray, so it
+// hits that point at any distance, with its start `ahead` metres from the eye; a pivot aim
+// (SIM_HandAim) holds the hand as a person reaching towards the point would
+void              sim_aim_hand               (SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, f32 distance, f32 ahead);
 
 const char*       sim_device_name            (SIM_Device device); // "head", "left", "right"; stable, used by recordings
 b8                sim_device_from_name       (const char* name, SIM_Device& out_device);
@@ -1250,6 +1281,9 @@ void              sim_get_tracking_drift_rate (const SIM_Sim* sim, Vec3& out_vel
 void              sim_sample                 (const SIM_Sim* sim, i64 time, SIM_Sample& out_sample);
 Pose              sim_sample_reference_space_pose (const SIM_Sample& sample, SIM_ReferenceSpace space); // in the simulator's frame, with the drift
 Pose              sim_sample_hand_pose       (const SIM_Sim* sim, const SIM_Sample& sample, SIM_Device hand, SIM_HandPose kind);
+// Velocities of a hand pose the grip does not carry rigidly, a tracked hand's pivot aim and the pinch
+// oriented like it; false for the others, which move with the grip's
+b8                sim_sample_hand_velocity   (const SIM_Sim* sim, const SIM_Sample& sample, SIM_Device hand, SIM_HandPose kind, Vec3& out_linear, Vec3& out_angular);
 void              sim_sample_view            (const SIM_Sim* sim, const SIM_Sample& sample, u32 view, Pose& out_pose, Fov& out_fov);
 Vec2              sim_get_stage_bounds       (const SIM_Sim* sim);
 u32               sim_view_count             (const SIM_Sim* sim);

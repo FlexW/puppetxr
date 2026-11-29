@@ -33,7 +33,8 @@ Agents working on this repository: read `AGENTS.md`.
 - Linux, Windows and macOS; Vulkan (on macOS through MoltenVK), OpenGL, OpenGL ES, D3D11, D3D12, Metal
 - Headset presets: Quest 3 (default), Quest 3S, Quest 2, Quest Pro
 - Controllers: Meta Touch Plus, Touch Pro, Oculus Touch, KHR simple; hand tracking with
-  pinch, grab and microgestures
+  pinch, grab and microgestures, and the hand ray a Quest 3 casts from the shoulder through the
+  hand, measured on the headset; `puppetxrctl point` aims either at a spot of a screenshot
 - Body tracking (Meta's full body, fidelity, calibration): a skeleton in Meta's joint axes that
   follows the head, reaches for the controllers and keeps its feet on the floor; tests reshape
   and pose it to check retargeting (`docs/body-tracking.md`)

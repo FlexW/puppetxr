@@ -585,6 +585,7 @@ TEST_F(ApiTest, every_call_reports_a_missing_instance)
     EXPECT_EQ(api.reset_poses(), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.reset_hands(), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.point_hand(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, nullptr), PUPPETXR_ERROR_NO_INSTANCE);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, 1.0f), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.control_key("w", 1), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.control_mouse(1.0f, 0.0f), PUPPETXR_ERROR_NO_INSTANCE);
     PUPPETXR_U32 count = 0;
@@ -760,6 +761,47 @@ TEST_F(ApiTest, pointing_aims_a_hand_through_an_image_point)
     EXPECT_TRUE(zm::equal(sim_get_device_pose(sim, SIM_Device::LeftHand), eye));
 }
 
+// Metres by which a hand's aim ray misses the point `distance` from the eye of view that (u, v)
+// of its image shows
+static f32 aim_miss (const SIM_Sim* sim, SIM_Device hand, u32 view, f32 u, f32 v, f32 distance)
+{
+    Pose eye = {};
+    Fov  fov = {};
+    sim_get_view(sim, view, eye, fov);
+    const f32  x     = zm::lerp(zm::tan(fov.angle_left), zm::tan(fov.angle_right), u);
+    const f32  y     = zm::lerp(zm::tan(fov.angle_up), zm::tan(fov.angle_down), v);
+    const Vec3 point = eye.position + zm::normalize(zm::rotate(eye.orientation, { x, y, -1.0f })) * distance;
+    const Pose aim   = sim_get_hand_pose(sim, hand, SIM_HandPose::Aim);
+    const Vec3 dir   = zm::rotate(aim.orientation, { 0.0f, 0.0f, -1.0f });
+    const Vec3 to    = point - aim.position;
+    return zm::length(to - dir * zm::dot(to, dir));
+}
+
+// A tracked hand aims from the shoulder, so it hits (u, v) at one distance: 1 m, or the one given
+TEST_F(ApiTest, pointing_a_tracked_hand_aims_at_a_distance)
+{
+    start();
+    ASSERT_GE(api.version, 4u);
+    SIM_Sim* sim = oxr_get_sim();
+    EXPECT_EQ(api.set_hand_source(PUPPETXR_DEVICE_RIGHT_HAND, PUPPETXR_HAND_SOURCE_HAND), PUPPETXR_SUCCESS);
+    EXPECT_EQ(api.point_hand(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.6f, 0.4f, nullptr), PUPPETXR_SUCCESS);
+    EXPECT_LT(aim_miss(sim, SIM_Device::RightHand, 0, 0.6f, 0.4f, 1.0f), 1e-3f);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 1, 0.3f, 0.7f, 2.5f), PUPPETXR_SUCCESS);
+    EXPECT_LT(aim_miss(sim, SIM_Device::RightHand, 1, 0.3f, 0.7f, 2.5f), 1e-3f);
+    EXPECT_GT(aim_miss(sim, SIM_Device::RightHand, 1, 0.3f, 0.7f, 1.0f), 1e-2f) << "the shoulder's ray crosses the eye's only once";
+
+    // A controller's aim lies on the eye's ray, whatever the distance
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_LEFT_HAND, 0, 0.5f, 0.5f, 3.0f), PUPPETXR_SUCCESS);
+    EXPECT_LT(aim_miss(sim, SIM_Device::LeftHand, 0, 0.5f, 0.5f, 0.5f), 1e-4f);
+    EXPECT_LT(aim_miss(sim, SIM_Device::LeftHand, 0, 0.5f, 0.5f, 5.0f), 1e-4f);
+
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, 0.0f), PUPPETXR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, 101.0f), PUPPETXR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, zm::nan()), PUPPETXR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_HEAD, 0, 0.5f, 0.5f, 1.0f), PUPPETXR_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 2, 0.5f, 0.5f, 1.0f), PUPPETXR_ERROR_INVALID_ARGUMENT);
+}
+
 TEST_F(ApiTest, invalid_arguments_are_rejected)
 {
     start();
@@ -833,6 +875,7 @@ TEST_F(ApiTest, record_and_replay_through_the_api)
     EXPECT_EQ(api.reset_poses(), PUPPETXR_ERROR_REPLAYING);
     EXPECT_EQ(api.reset_hands(), PUPPETXR_ERROR_REPLAYING);
     EXPECT_EQ(api.point_hand(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, nullptr), PUPPETXR_ERROR_REPLAYING);
+    EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, 1.0f), PUPPETXR_ERROR_REPLAYING);
     EXPECT_EQ(api.control_key("w", 1), PUPPETXR_ERROR_REPLAYING);
     EXPECT_EQ(api.control_mouse(1.0f, 0.0f), PUPPETXR_ERROR_REPLAYING);
     EXPECT_EQ(api.set_tracking_drift(&pose), PUPPETXR_ERROR_REPLAYING);
@@ -2129,10 +2172,15 @@ TEST_F(ApiControlTest, puppetxrctl_drives_the_simulator)
     Fov  fov = {};
     sim_get_view(oxr_get_sim(), 0, eye, fov);
     EXPECT_NEAR(zm::length(sim_get_hand_pose(oxr_get_sim(), SIM_Device::RightHand, SIM_HandPose::Aim).position - eye.position), 0.0f, 1e-5f);
+    // The left hand is tracked: it aims from the shoulder at 1 m, or as far as `at` says
     const char* point_right[] = { "--target", target, "point", "left", "0.1", "0.9", "right" };
     EXPECT_EQ(run_ctl(*this, point_right, 7, output, sizeof(output)), 0) << output;
-    sim_get_view(oxr_get_sim(), 1, eye, fov);
-    EXPECT_NEAR(zm::length(sim_get_hand_pose(oxr_get_sim(), SIM_Device::LeftHand, SIM_HandPose::Aim).position - eye.position), 0.0f, 1e-5f);
+    EXPECT_LT(aim_miss(oxr_get_sim(), SIM_Device::LeftHand, 1, 0.1f, 0.9f, 1.0f), 1e-3f);
+    const char* point_at[] = { "--target", target, "point", "left", "0.4", "0.6", "at", "2.5" };
+    EXPECT_EQ(run_ctl(*this, point_at, 8, output, sizeof(output)), 0) << output;
+    EXPECT_LT(aim_miss(oxr_get_sim(), SIM_Device::LeftHand, 0, 0.4f, 0.6f, 2.5f), 1e-3f);
+    const char* bad_at[] = { "--target", target, "point", "left", "0.4", "0.6", "at", "0" };
+    EXPECT_EQ(run_ctl(*this, bad_at, 8, output, sizeof(output)), 1) << output;
     const char* point_grip[] = { "--target", target, "point", "left", "0.5", "0.5", "grip", "-60" };
     EXPECT_EQ(run_ctl(*this, point_grip, 8, output, sizeof(output)), 0) << output;
     sim_get_view(oxr_get_sim(), 0, eye, fov);

@@ -202,12 +202,14 @@ def script_hands(shell, shot):
 
 def hands_forward(shell):
     # Spec grip: the fingers of a hand wrap the controller handle along grip -Z, so pitching the
-    # grip up 80 degrees points an open hand's fingers forward
+    # grip up 80 degrees points an open hand's fingers forward. A tracked hand aims from its
+    # shoulder (docs/hand-motion.md, Aim): held shoulder wide and below it, the rays run ahead and
+    # down, under the samples' buttons, so a pinch clicks nothing
     shell.run("hand left hand")
     shell.run("hand right hand")
     forward = cts_scenarios.quat_axis_angle((1.0, 0.0, 0.0), math.radians(80.0))
-    shell.run(cts_scenarios.pose("left", (-0.12, 1.45, -0.3), forward))
-    shell.run(cts_scenarios.pose("right", (0.12, 1.45, -0.3), forward))
+    shell.run(cts_scenarios.pose("left", (-0.2, 1.4, -0.3), forward))
+    shell.run(cts_scenarios.pose("right", (0.2, 1.4, -0.3), forward))
     return forward
 
 
@@ -337,7 +339,9 @@ def script_wide_motion(shell, shot):
     shot("right_aside")
     # Both sets coincide, so the green wide motion hands hide the red ones: the left hand pinches
     # "Stop Rendering Wide Motion Mode Hands" (13 degrees left of the view centre at eye height;
-    # a grip pitched 60 degrees aims level) and only the red hands the cameras see remain
+    # a grip pitched 60 degrees aims level) and only the red hands the cameras see remain. A hand
+    # in the 40 degree cone cannot aim at it from the shoulder, so the hands aim as controllers do
+    # (hands.aim grip)
     aim = cts_scenarios.quat_mul(cts_scenarios.quat_axis_angle((0.0, 1.0, 0.0), math.radians(13.4)), cts_scenarios.quat_axis_angle((1.0, 0.0, 0.0), math.radians(60.0)))
     shell.run(cts_scenarios.pose("left", (-0.05, 1.6, -0.2), aim))
     run_frames(shell, 5, chunk=5)
@@ -359,7 +363,7 @@ TESTS = {
     "meta_xrhanddatasource_models": {"app": "meta_openxr_sdk", "exe": "XrSamples/XrHandDataSource/xrhanddatasource",                 "room": "none",        "script": script_render_models},
     "meta_xrhandsandcontrollers":  {"app": "meta_openxr_sdk", "exe": "XrSamples/XrHandsAndControllers/xrsamples_xrhands_and_controllers", "room": "none", "script": script_hands},
     "meta_xrmicrogestures":        {"app": "meta_openxr_sdk", "exe": "XrSamples/XrMicrogestures/xrmicrogestures",                    "room": "none",        "script": script_microgestures},
-    "meta_xrhandtrackingwidemotionmode": {"app": "meta_openxr_sdk", "exe": "XrSamples/XrHandTrackingWideMotionMode/xrhandtrackingwidemotionmode", "room": "none", "script": script_wide_motion, "env": {"PUPPETXR_HAND_TRACKING_FOV": "40"}},
+    "meta_xrhandtrackingwidemotionmode": {"app": "meta_openxr_sdk", "exe": "XrSamples/XrHandTrackingWideMotionMode/xrhandtrackingwidemotionmode", "room": "none", "script": script_wide_motion, "env": {"PUPPETXR_HAND_TRACKING_FOV": "40"}, "config": {"hands": {"aim": "grip"}}},
     "meta_xrcolorspacefb":         {"app": "meta_openxr_sdk", "exe": "XrSamples/XrColorSpaceFB/xrsamples_xrcolorspacefb",            "room": "none",        "script": script_still},
     "meta_xrdynamicobjects":       {"app": "meta_openxr_sdk", "exe": "XrSamples/XrDynamicObjects/xrdynamicobjects",                  "room": "living_room", "script": script_dynamic_objects,
                                     "env": {"PUPPETXR_PROPS": '[{"kind": "keyboard", "position": [0, 1.3, -0.6], "orientation": [0.4226183, 0, 0, 0.9063078]}]'}},
