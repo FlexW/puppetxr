@@ -3057,6 +3057,155 @@ TEST(Sim, pinch_and_poke_poses_come_from_the_fingers)
     EXPECT_TRUE(zm::near(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Poke).position, held.poses[(u32)SIM_HandJoint::IndexTip].position, 1e-5f));
 }
 
+static f32 degrees_between (Vec3 a, Vec3 b)
+{
+    return zm::acos(zm::clamp(zm::dot(zm::normalize(a), zm::normalize(b)), -1.0f, 1.0f)) * zm::RAD_TO_DEG;
+}
+
+static Vec3 forward_of (const Pose& pose)
+{
+    return zm::rotate(pose.orientation, { 0.0f, 0.0f, -1.0f });
+}
+
+// Metres between a point and the ray of an aim pose, and how far along the ray it lies
+static f32 miss_distance (const Pose& aim, Vec3 point, f32& out_along)
+{
+    const Vec3 to = point - aim.position;
+    out_along     = zm::dot(to, forward_of(aim));
+    return zm::length(to - forward_of(aim) * out_along);
+}
+
+// Issue #28: a tracked hand aimed with the controller's aim offset, so pointing it turned the
+// grip 60 degrees up and bent the hand back, its palm towards the person
+TEST(Sim, pointing_a_tracked_hand_points_the_hand)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    sim_set_device_pose(sim, SIM_Device::Head, { .position = { 0.1f, 1.6f, 0.2f }, .orientation = zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.3f) });
+
+    for (const SIM_Device hand : { SIM_Device::LeftHand, SIM_Device::RightHand })
+    {
+        sim_set_hand_source(sim, hand, SIM_HandSource::Hand);
+        for (const f32 distance : { 0.6f, 1.5f, 4.0f })
+        {
+            sim_aim_hand(sim, hand, 0, 0.6f, 0.45f, distance, 0.0f);
+            Pose eye = {};
+            Fov  fov = {};
+            sim_get_view(sim, 0, eye, fov);
+            const f32  x     = zm::lerp(zm::tan(fov.angle_left), zm::tan(fov.angle_right), 0.6f);
+            const f32  y     = zm::lerp(zm::tan(fov.angle_up), zm::tan(fov.angle_down), 0.45f);
+            const Vec3 point = eye.position + zm::normalize(zm::rotate(eye.orientation, { x, y, -1.0f })) * distance;
+
+            const Pose aim   = sim_get_hand_pose(sim, hand, SIM_HandPose::Aim);
+            f32        along = 0.0f;
+            EXPECT_LT(miss_distance(aim, point, along), 1e-3f) << "the ray hits what (u, v) shows at " << distance << " m";
+            EXPECT_GT(along, 0.0f);
+
+            const Pose palm = hand_joints(sim, hand).poses[(u32)SIM_HandJoint::Palm];
+            EXPECT_LT(degrees_between(forward_of(palm), forward_of(aim)), 30.0f) << "the fingers point about where the ray goes";
+            EXPECT_GT(zm::rotate(palm.orientation, { 0.0f, 1.0f, 0.0f }).y, 0.5f) << "the back of the hand faces up";
+            const Pose head = sim_get_device_pose(sim, SIM_Device::Head);
+            EXPECT_LT(degrees_between(forward_of(head), palm.position - head.position), 0.5f * sim_get_config(sim).hand_tracking_fov_degrees) << "the cameras see the hand";
+        }
+    }
+}
+
+// A Quest 3 aims a tracked hand from a point near the shoulder through a point on the hand, the
+// palm's own direction weighing in by 30 % (docs/hand-motion.md, Aim)
+TEST(Sim, tracked_hands_aim_from_the_shoulder_through_the_hand)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    sim_set_device_pose(sim, SIM_Device::Head, { .position = { 0.0f, 1.6f, 0.0f }, .orientation = zm::QUAT_IDENTITY });
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    const Quat level = zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, 60.0f * zm::DEG_TO_RAD);
+    sim_set_device_pose(sim, SIM_Device::RightHand, { .position = { 0.15f, 1.3f, -0.4f }, .orientation = level });
+    const Pose aim  = sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim);
+    const Pose palm = hand_joints(sim, SIM_Device::RightHand).poses[(u32)SIM_HandJoint::Palm];
+    const SIM_HandAim& model = sim_get_config(sim).hand_aim;
+    EXPECT_EQ(model.model, SIM_HandAimModel::Pivot);
+    EXPECT_LT(zm::length(aim.position - zm::transform_point(palm, model.origin)), 2e-3f) << "the ray starts in front of the palm";
+
+    // Turning the wrist turns the ray by 30 % of it at most
+    const Quat turn      = zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 30.0f * zm::DEG_TO_RAD);
+    const Pose grip      = sim_get_device_pose(sim, SIM_Device::RightHand);
+    const Pose about     = zm::pose_mul({ palm.position, turn }, zm::pose_relative({ palm.position, zm::QUAT_IDENTITY }, grip));
+    sim_set_device_pose(sim, SIM_Device::RightHand, about);
+    const f32 turned     = degrees_between(forward_of(aim), forward_of(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim)));
+    EXPECT_GT(turned, 3.0f);
+    EXPECT_LT(turned, 12.0f);
+
+    // Moving the hand without turning it swings the ray about the shoulder
+    sim_set_device_pose(sim, SIM_Device::RightHand, { .position = grip.position + Vec3{ -0.2f, 0.0f, 0.0f }, .orientation = grip.orientation });
+    const Vec3 moved = forward_of(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim));
+    EXPECT_GT(degrees_between(forward_of(aim), moved), 10.0f);
+    EXPECT_LT(moved.x, forward_of(aim).x) << "a hand further left points further left";
+
+    // The left hand mirrors the right one
+    sim_set_hand_source(sim, SIM_Device::LeftHand, SIM_HandSource::Hand);
+    sim_set_device_pose(sim, SIM_Device::RightHand, grip);
+    const Quat mirrored_level = { level.x, -level.y, -level.z, level.w };
+    sim_set_device_pose(sim, SIM_Device::LeftHand, { .position = { -grip.position.x, grip.position.y, grip.position.z }, .orientation = mirrored_level });
+    const Pose left = sim_get_hand_pose(sim, SIM_Device::LeftHand, SIM_HandPose::Aim);
+    EXPECT_TRUE(zm::near(left.position, { -aim.position.x, aim.position.y, aim.position.z }, 1e-5f));
+    const Vec3 right_forward = forward_of(aim);
+    EXPECT_TRUE(zm::near(forward_of(left), { -right_forward.x, right_forward.y, right_forward.z }, 1e-5f));
+
+    // A hand holding its controller keeps the controller's aim
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Controller);
+    EXPECT_TRUE(zm::near(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim), zm::pose_mul(grip, sim_get_config(sim).aim_offset), 1e-6f));
+}
+
+TEST(Sim, a_pivot_aim_set_as_a_pose_lands_on_it)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    sim_set_hand_source(sim, SIM_Device::LeftHand, SIM_HandSource::Hand);
+    const Pose target = { .position = { -0.2f, 1.3f, -0.35f }, .orientation = zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.2f) * zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, -0.1f) };
+    for (const SIM_HandPose kind : { SIM_HandPose::Aim, SIM_HandPose::Pinch })
+    {
+        sim_set_hand_pose(sim, SIM_Device::LeftHand, kind, target);
+        const Pose pose = sim_get_hand_pose(sim, SIM_Device::LeftHand, kind);
+        EXPECT_LT(zm::length(pose.position - target.position), 1e-4f);
+        EXPECT_LT(degrees_between(forward_of(pose), forward_of(target)), 0.1f);
+    }
+}
+
+// Other headsets aim tracked hands their own way: the config names a model and its values
+TEST(Sim, the_config_sets_how_tracked_hands_aim)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    EXPECT_EQ(config.hand_aim.model, SIM_HandAimModel::Pivot) << "the quest3 preset, measured";
+    EXPECT_FLOAT_EQ(config.hand_aim.hand_weight, 0.3f);
+    EXPECT_TRUE(sim_hand_aim_valid(config.hand_aim));
+
+    EXPECT_TRUE(sim_parse_config(config, R"({ "hands": { "aim": { "hand_weight": 1, "hand_direction": [0, 0, -2], "origin": [0, 0, -0.05] } } })"));
+    EXPECT_EQ(config.hand_aim.model, SIM_HandAimModel::Pivot);
+    EXPECT_FLOAT_EQ(config.hand_aim.hand_weight, 1.0f);
+    EXPECT_FLOAT_EQ(config.hand_aim.hand_direction.z, -1.0f) << "normalized";
+    EXPECT_FLOAT_EQ(config.hand_aim.pivot.x, 0.18f) << "keys left out keep their value";
+
+    const SIM_HandAim before = config.hand_aim;
+    EXPECT_TRUE(sim_parse_config(config, R"({ "hands": { "aim": { "hand_weight": 2 } } })"));
+    EXPECT_FLOAT_EQ(config.hand_aim.hand_weight, before.hand_weight) << "out of range keeps the aim";
+    EXPECT_TRUE(sim_parse_config(config, R"({ "hands": { "aim": { "model": "sideways" } } })"));
+    EXPECT_EQ(config.hand_aim.model, SIM_HandAimModel::Pivot);
+
+    EXPECT_TRUE(sim_parse_config(config, R"({ "hands": { "aim": "grip" } })"));
+    EXPECT_EQ(config.hand_aim.model, SIM_HandAimModel::Grip);
+    SIM_Sim* sim = sim_create(config);
+    defer { sim_destroy(sim); };
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    const Pose grip = sim_get_device_pose(sim, SIM_Device::RightHand);
+    EXPECT_TRUE(zm::near(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim), zm::pose_mul(grip, config.aim_offset), 1e-6f)) << "grip aims as the controller does";
+
+    EXPECT_TRUE(sim_parse_config(config, R"({ "hands": { "aim": "quest3" } })"));
+    EXPECT_EQ(config.hand_aim.model, SIM_HandAimModel::Pivot);
+    EXPECT_STREQ(sim_hand_aim_model_name(SIM_HandAimModel::Grip), "grip");
+    EXPECT_STREQ(sim_hand_aim_model_name(SIM_HandAimModel::Pivot), "pivot");
+}
+
 static int compare_u64 (const void* a, const void* b)
 {
     const u64 x = *(const u64*)a;

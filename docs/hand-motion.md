@@ -118,6 +118,46 @@ forearm is cut `FOREARM` behind the wrist joint, as a Quest's hand ends there.
   (about 0.45, as an open hand on a Quest 3), and a pinch curls the others enough to read a high
   grasp, as on the headset.
 
+### Aim
+
+A tracked hand's aim pose (`XR_FB_hand_tracking_aim`, the `aim` pose of the hand interaction
+profiles, the pinch pose's orientation) is `hands.aim` (`SIM_HandAim`, docs/config.md), a setting of
+the headset preset. A hand holding its controller always aims with `aim_offset`.
+
+- `pivot` (every preset): the ray starts at `origin`, a point in the palm joint's frame, and runs
+  from `pivot`, a point in the head's frame turned only about up, through it, mixed with
+  `hand_direction` in the palm's frame by `hand_weight`: `normalize((1 - w) * (origin - pivot) /
+  |origin - pivot| + w * hand_direction)`. Its up is the back of the right hand, the palm of the
+  left. The left hand mirrors x. `hand_pose` and `pivot_aim` in `src/sim.cpp`; the palm frame is the
+  open hand's on the grip (`palm_on_grip`), so the aim does not move with the fingers.
+- `grip`: the grip times `aim_offset`, as a controller aims (and as tracked hands aimed in
+  recordings before format 7).
+
+The `quest3` values were fitted to the aim poses a Quest 3 reported in 43 takes of both hands (the
+full protocol of `docs/recorder.md` and four takes that turn only the wrist or only move the hand):
+
+| Value | Fitted | Meaning |
+|---|---|---|
+| `origin` | -0.005, -0.061, -0.064 m | 6 cm towards the palm and the fingers from the palm joint, near where a pinch closes |
+| `pivot` | 0.18, -0.24, 0.08 m | about the shoulder: 18 cm to the side, 24 cm below and 8 cm behind the head |
+| `hand_weight` | 0.3 | turning the wrist alone turns the ray by up to 30 % of the turn (0 to 30 % in the takes) |
+| `hand_direction` | 0.283, -0.355, -0.891 | 21 degrees towards the palm, 18 towards the little finger |
+
+The fit is 2.9 degrees off the headset's ray at the median and 5.9 at the 90th percentile; the
+pivot alone (weight 0) 4.7 and 9.7, the best direction fixed in the hand 9.5 and 19.6. Meta's other
+headsets run the same hand tracking and use these values without having been measured.
+
+A pivot aim cannot lie on an eye's ray, so `sim_aim_hand` (`puppetxrctl point`, the C API's
+`point_hand` and `point_hand_at`) aims it at one point: `distance` along the eye's ray, 1 m when
+not given. The aim's start goes `SIM_POINT_REACH` (0.4 m, as in the takes) from the pivot towards
+that point, the palm faces down, and the ray passes through the point. A direction the pivot puts
+out of the hand's reach, such as a right hand aiming straight ahead far left of the body, gets the
+nearest one (`grip_under_pivot_aim`).
+
+As the aim turns when the hand moves or the head turns, its velocities and the pinch pose's are
+their own (`sim_sample_hand_velocity`: the pose a millisecond either side, the grip and the head
+moved along their velocities); action spaces of other poses move with the grip's.
+
 What the model gives (`tests_sim.cpp`): the open hand 195 mm from wrist to middle tip, the palm
 joint 67 mm from the wrist; at rest the thumb and index tips 47 mm apart, beyond any pinch; a
 pinch closes them to 4 to 10 mm with the other fingers part way curled; a fist brings every tip

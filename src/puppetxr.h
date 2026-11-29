@@ -57,7 +57,7 @@ typedef long long          PUPPETXR_I64;
 extern "C" {
 #endif
 
-#define PUPPETXR_API_VERSION 3
+#define PUPPETXR_API_VERSION 4
 
 #define PUPPETXR_MAKE_VERSION(major, minor, patch) (((PUPPETXR_U32)(major) << 22) | ((PUPPETXR_U32)(minor) << 12) | (PUPPETXR_U32)(patch))
 #define PUPPETXR_VERSION_GET_MAJOR(version)     ((PUPPETXR_U32)(version) >> 22)
@@ -349,8 +349,9 @@ typedef struct PUPPETXR_Api
     /* Moves a hand so a ray starts at the eye of view (0 left, 1 right) and passes
        through (u, v) of that view's image, 0 0 top left and 1 1 bottom right: tests pick a UI
        element from a screenshot without knowing how far away it is. The ray is a pose in grip
-       space looking down its -Z; null is the aim pose. Engines that derive their pointer from
-       the grip need their own, such as Meta's OVRPlugin the grip turned 60 degrees down. */
+       space looking down its -Z; null is the aim pose, as point_hand_at at 1 m. Engines that
+       derive their pointer from the grip need their own, such as Meta's OVRPlugin the grip
+       turned 60 degrees down. */
     PUPPETXR_Result (*point_hand)            (PUPPETXR_Device hand, PUPPETXR_U32 view, float u, float v, const PUPPETXR_Pose* ray);
 
     /* Control profiles, docs/config.md "Profiles": what keys and mouse drive. Names
@@ -441,6 +442,14 @@ typedef struct PUPPETXR_Api
     PUPPETXR_Result (*stop_gesture)          (void);
     /* Whether the play is still running and its events of the last 64 kept; out_count is the total */
     PUPPETXR_Result (*get_gesture_state)     (PUPPETXR_U32 id, PUPPETXR_I32* out_playing, PUPPETXR_GestureEvent* out_events, PUPPETXR_U32 capacity, PUPPETXR_U32* out_count);
+
+    /* API version 4 */
+
+    /* Moves a hand so its aim pose passes through the point `distance` metres (up to 100) from
+       the eye of view that (u, v) of its image shows. A controller's aim lies on the eye's ray
+       and hits it at any distance; a tracked hand aims from the shoulder through the hand, as a
+       Quest 3 does (docs/hand-motion.md, Aim), and is held as a person reaching towards the point. */
+    PUPPETXR_Result (*point_hand_at)         (PUPPETXR_Device hand, PUPPETXR_U32 view, float u, float v, float distance);
 } PUPPETXR_Api;
 
 /* Fills the lower of `version` and the runtime's PUPPETXR_API_VERSION; version 0 is invalid */

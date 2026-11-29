@@ -1165,8 +1165,9 @@ TEST_F(RecTest, header_records_the_skeleton_change_period)
 }
 
 // The bytes format 3 appended to the header: the environment depth model
-#define REC_TEST_DEPTH_BYTES   68
-#define REC_TEST_RAYCAST_BYTES 24
+#define REC_TEST_DEPTH_BYTES    68
+#define REC_TEST_RAYCAST_BYTES  24
+#define REC_TEST_HAND_AIM_BYTES 44 // format 7
 
 // A recording written now, turned into one of an older format by cutting `tail` bytes off the
 // end of its header; the frames stay
@@ -1201,7 +1202,7 @@ TEST_F(RecTest, a_version_1_recording_reads_without_a_skeleton_change_period)
     temp_path(path, sizeof(path), "puppetxr_test_version_1.xrrec");
     u8*   data = nullptr;
     usize size = 0;
-    ASSERT_TRUE(older_recording(path, 1, REC_TEST_RAYCAST_BYTES + REC_TEST_DEPTH_BYTES + 8, data, size));
+    ASSERT_TRUE(older_recording(path, 1, REC_TEST_HAND_AIM_BYTES + REC_TEST_RAYCAST_BYTES + REC_TEST_DEPTH_BYTES + 8, data, size));
     defer { os_memory_release(data); };
 
     REC_Recording* recording = rec_load_from_memory(data, size);
@@ -1263,7 +1264,7 @@ TEST_F(RecTest, a_version_2_recording_replays_depth_from_the_eyes)
     temp_path(path, sizeof(path), "puppetxr_test_version_2.xrrec");
     u8*   data = nullptr;
     usize size = 0;
-    ASSERT_TRUE(older_recording(path, 2, REC_TEST_RAYCAST_BYTES + REC_TEST_DEPTH_BYTES, data, size));
+    ASSERT_TRUE(older_recording(path, 2, REC_TEST_HAND_AIM_BYTES + REC_TEST_RAYCAST_BYTES + REC_TEST_DEPTH_BYTES, data, size));
     defer { os_memory_release(data); };
 
     REC_Recording* recording = rec_load_from_memory(data, size);
@@ -1288,7 +1289,7 @@ TEST_F(RecTest, a_version_4_recording_replays_raycasts_against_the_mesh)
     temp_path(path, sizeof(path), "puppetxr_test_version_4.xrrec");
     u8*   data = nullptr;
     usize size = 0;
-    ASSERT_TRUE(older_recording(path, 4, REC_TEST_RAYCAST_BYTES, data, size));
+    ASSERT_TRUE(older_recording(path, 4, REC_TEST_HAND_AIM_BYTES + REC_TEST_RAYCAST_BYTES, data, size));
     defer { os_memory_release(data); };
 
     REC_Recording* recording = rec_load_from_memory(data, size);
@@ -1309,7 +1310,7 @@ TEST_F(RecTest, a_version_5_recording_reads_with_unshaped_hands)
     temp_path(path, sizeof(path), "puppetxr_test_version_5.xrrec");
     u8*   data = nullptr;
     usize size = 0;
-    ASSERT_TRUE(older_recording(path, 5, 0, data, size));
+    ASSERT_TRUE(older_recording(path, 5, REC_TEST_HAND_AIM_BYTES, data, size));
     defer { os_memory_release(data); };
 
     REC_Recording* recording = rec_load_from_memory(data, size);
@@ -1322,6 +1323,56 @@ TEST_F(RecTest, a_version_5_recording_reads_with_unshaped_hands)
     SIM_FrameState state = {};
     ASSERT_TRUE(rec_read_frame(recording, 1, frame, hash, state));
     EXPECT_FALSE(state.devices[(u32)SIM_Device::RightHand].shaped);
+}
+
+// Format 7 added how tracked hands aim; before it they aimed as the controller does, and replay so
+TEST_F(RecTest, a_version_6_recording_aims_tracked_hands_with_the_grip)
+{
+    char path[OS_MAX_PATH];
+    temp_path(path, sizeof(path), "puppetxr_test_version_6.xrrec");
+    u8*   data = nullptr;
+    usize size = 0;
+    ASSERT_TRUE(older_recording(path, 6, REC_TEST_HAND_AIM_BYTES, data, size));
+    defer { os_memory_release(data); };
+
+    REC_Recording* recording = rec_load_from_memory(data, size);
+    ASSERT_NE(recording, nullptr);
+    defer { rec_release(recording); };
+    EXPECT_EQ(rec_header(recording).format_version, 6u);
+    SIM_Config replayed = {};
+    sim_default_config(replayed);
+    rec_apply_header(rec_header(recording), replayed);
+    EXPECT_EQ(replayed.hand_aim.model, SIM_HandAimModel::Grip);
+    EXPECT_EQ(rec_frame_count(recording), 2u);
+}
+
+// How tracked hands aim is what an app sees, so a replay takes the recording's
+TEST_F(RecTest, header_records_how_tracked_hands_aim)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    config.hand_aim.pivot       = { 0.2f, -0.3f, 0.05f };
+    config.hand_aim.hand_weight = 0.45f;
+    REC_Header header = {};
+    rec_header_from_config(config, make_header().initial, header);
+    char path[OS_MAX_PATH];
+    temp_path(path, sizeof(path), "puppetxr_test_hand_aim.xrrec");
+    ASSERT_TRUE(rec_writer_close(rec_writer_create(path, header)));
+
+    REC_Recording* recording = rec_load(path);
+    ASSERT_NE(recording, nullptr);
+    defer { rec_release(recording); };
+    SIM_Config replayed = {};
+    sim_default_config(replayed);
+    replayed.hand_aim.model = SIM_HandAimModel::Grip;
+    rec_apply_header(rec_header(recording), replayed);
+    const SIM_HandAim& a = replayed.hand_aim;
+    const SIM_HandAim& b = config.hand_aim;
+    EXPECT_EQ(a.model, b.model);
+    EXPECT_TRUE(zm::equal(a.origin, b.origin));
+    EXPECT_TRUE(zm::equal(a.pivot, b.pivot));
+    EXPECT_EQ(a.hand_weight, b.hand_weight);
+    EXPECT_TRUE(zm::equal(a.hand_direction, b.hand_direction));
 }
 
 // A header naming a sensor outside the ranges the config allows is corrupt

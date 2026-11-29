@@ -73,7 +73,9 @@ Ordered: real takes first, then the model fitted to them, then gestures.
 - [ ] gesture paths beyond `to` and `home`: `circle`, `twist`, `shake`, `swing`, `curve`, `throw` (docs/hand-motion.md, Throw), and solved shapes (`around` a handle, ball or dial)
 - [ ] gestures on controllers: paths move the grip (anchor `tip` for poking), strengths set trigger and squeeze, a step's `inputs` (docs/hand-motion.md, Controllers)
 - [ ] noise: jitter, tremor, sloppiness, dropouts, fitted to the takes, seeded
-- [ ] recordings hold the joint rotations and strengths of each tracked hand: `REC_FORMAT_VERSION` 7 with a reader; versions 1 to 6 still read
+- [ ] hand aim of headsets other than Meta's (`hands.aim`, docs/hand-motion.md, Aim): record `aim_wrist_only_*` and `aim_hand_only_*` (protocol in docs/recorder.md, On a Quest 3) on another standalone headset with hand tracking, fit the `pivot` model and add a preset with the values; built-in protocol steps for them so anyone can measure a headset
+- [ ] whether a Quest 3 smooths or delays its hand aim ray behind the joints: a take of fast flicks; the pivot model has none
+- [ ] recordings hold the joint rotations and strengths of each tracked hand: `REC_FORMAT_VERSION` 8 with a reader; versions 1 to 7 still read
 - [ ] gesture events for observed edges (a pinch strength crossing 0.5 up and down, tracking lost and found) (docs/hand-motion.md, Control API and CLI)
 - [ ] the rest of the gesture library (docs/hand-motion.md, Library, Planned), each checked against its takes (`data/motion/takes/`), and an app test that `idle` and `talking_hands` trigger nothing
 - [ ] clip steps: a user's take plays as a gesture, inside one or alone

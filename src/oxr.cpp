@@ -1708,9 +1708,17 @@ static OXR_Located locate_world (const OXR_Space* space, const SIM_Sample& sampl
         const SIM_Device       hand   = side_device((OXR_TopLevel)side);
         const SIM_DeviceState& device = sample.devices[(u32)hand];
         const b8               seen   = sim_get_hand_source(sim, hand) == SIM_HandSource::Controller || sim_hand_in_view(sim, sample, hand);
-        out.pose             = zm::pose_mul(sim_sample_hand_pose(sim, sample, hand, component->pose), space->offset);
-        out.linear_velocity  = device.linear_velocity + zm::cross(device.angular_velocity, out.pose.position - device.pose.position);
-        out.angular_velocity = device.angular_velocity;
+        const Pose             held    = sim_sample_hand_pose(sim, sample, hand, component->pose);
+        Vec3                   linear  = {};
+        Vec3                   angular = {};
+        // A pose the grip carries rigidly turns with the grip, about the grip
+        const b8               own     = sim_sample_hand_velocity(sim, sample, hand, component->pose, linear, angular);
+        const Vec3             around  = own ? held.position : device.pose.position;
+        linear                         = own ? linear : device.linear_velocity;
+        angular                        = own ? angular : device.angular_velocity;
+        out.pose             = zm::pose_mul(held, space->offset);
+        out.linear_velocity  = linear + zm::cross(angular, out.pose.position - around);
+        out.angular_velocity = angular;
         out.valid            = device.active && seen;
         out.tracked          = device.tracked;
         return out;

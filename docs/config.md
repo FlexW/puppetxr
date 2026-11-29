@@ -171,8 +171,8 @@ and reach far below the eyes' field of view.
 
 A preset is a headset as Meta's PC runtime (Link) presents it: the system name and vendor id of
 `xrGetSystemProperties`, the `XR_META_headset_id` UUID, the controller, the eye buffer size the
-runtime recommends (`xrEnumerateViewConfigurationViews`) and the refresh rates of
-`XR_FB_display_refresh_rate`. Meta's OVRPlugin takes its headset type from the UUID (OVRPlugin 207
+runtime recommends (`xrEnumerateViewConfigurationViews`), the refresh rates of
+`XR_FB_display_refresh_rate` and how tracked hands aim (`hands.aim`; `quest3` for every preset). Meta's OVRPlugin takes its headset type from the UUID (OVRPlugin 207
 treats an unknown one as a Quest 2, and falls back to the system name without the extension), so
 MRUK and the Meta XR SDKs see the model the preset names and pick its controller models. Table `sim_device_presets` in `src/sim.cpp`,
 `sim_apply_device`; keys in the file or the environment change any value afterwards.
@@ -319,6 +319,14 @@ to the app's working directory; an entry without a valid name or a path is skipp
 `hands.tracking_fov_degrees` (default 120) is the full angle of the cone around the head's
 forward axis in which hand tracking sees a tracked hand; outside it the hand is lost unless the
 app asked for wide motion mode. Controllers are tracked everywhere.
+
+`hands.aim` is how a tracked hand aims (`docs/hand-motion.md`, Aim): `quest3` (every preset's,
+measured on a Quest 3), `grip` (the grip times the aim offset, as a controller aims), or an object
+of `model` (`pivot` or `grip`), `origin` (m in the palm joint's frame, at most 0.5 from it),
+`pivot` (m in the head's level frame, x right, y up, z back, each within 2), `hand_weight` (0 to
+1) and `hand_direction` (normalized on load) on top of the current values, all of the right
+hand; the left mirrors x. An aim out of range keeps the one before with a warning. Recorded from
+format 7.
 
 `body_tracking.skeleton_change_period_ms` (default 0, never; at most an hour) raises the skeleton
 change count of body tracking once per period, the skeleton's shape the same, as some runtimes do

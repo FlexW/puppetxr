@@ -153,6 +153,13 @@ Measured in the full protocol (39 takes, 72 Hz):
   fingers, not the pinch: 1 with their tips within 70 mm of the palm joint, about 0.75 at 80 to
   90 mm, about 0.45 with the hand open, so it is high while a person pinches with the others curled.
 - The thumb and index tip joints come to 5 to 9 mm of each other in a pinch, not to 0.
+- The aim pose of a tracked hand is a ray from about the shoulder through the hand, not one fixed
+  in the hand. Its start is fixed in the palm's frame, 6 cm towards the palm and the fingers from
+  the palm joint. Extended backwards, the rays of a hand meet about 18 cm to the side of the head
+  and 24 to 27 cm below it, for either hand. In four takes that turned only the wrist or only moved
+  the hand (`aim_wrist_only_*`, `aim_hand_only_*`, 20 s each), turning the wrist by about 20 degrees
+  turned the ray by up to 30 % of that, and moving the hand swung it as the line from that point
+  through the hand. The fit is `hands.aim` (`docs/hand-motion.md`, Aim).
 
 ## Take format
 
