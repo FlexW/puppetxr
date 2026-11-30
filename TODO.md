@@ -12,14 +12,10 @@ delete it, or fix what fails with a regression test.
 Linux release (`tools/dist/dist.sh`, docs/building.md "Linux releases"):
 - [ ] the tarball runs on an old distribution (e.g. Debian 10) and a new one
 
-Source release (`tools/dist/dist-src.sh`, docs/building.md "Source releases"):
-- [ ] the unpacked `-src.tar.gz` configures, builds and passes the tests with the network off
-
 macOS (step 10; docs/building.md "macOS", "macOS releases"):
 - [ ] by hand: Unity's editor in Play mode with the MRUK project, played with keyboard and mouse (a click takes the mouse, moves turn, holding the left button drags MRUK's panel, Escape gives it back, WASD and QE never stick, 1 2 3, ] and [ switch profiles, Tab shows the panels, Fn+F1 the help, about 120 fps, the window maximized at once); Godot's `openxr_character_centric_movement` windowed
 - [ ] HiDPI: `UiTest.panels_fill_windows_of_high_pixel_density` skips on a display of one pixel per point; run on a Retina display
 - [ ] the extracted tarball on another Mac, through its manifest and as the active runtime; an Intel Mac for the x86_64 slice
-- [ ] Linux `gcc-debug` in the pinned image (`tools/samples/run.sh --unit`) run x86_64 under Rosetta on an ARM Mac. `OxrVulkanRealWindowTest.frames_never_wait_for_the_display` took 1.5 s for 60 frames (bound 300 ms) on emulated lavapipe. Done when the run passes, or each failure is fixed or skips where it cannot run
 - [ ] a key that a remapper (e.g. Karabiner-Elements) makes send the backtick may reach no `grave` binding on an ISO Mac: `src/platform_macos.mm` swaps `kVK_ISO_Section` and `kVK_ANSI_Grave` when the last keyboard used is ISO (`iso_keyboard`), not the one that sent the event. Done when the swap follows the sending keyboard, or stays off for synthetic events, with a `Platform` test
 - [ ] the help names `grave` by its symbol on the layout (`os_key_label`); on an ISO Mac keyboard with a US International layout that is § (± shifted) where people expect the backtick. Only shows when `controls.ui` or a binding is `grave`
 - [ ] `mac-tsan`: rerun on the native platform layer; `OxrMetalRealWindowTest.frames_composite_and_present_to_the_mirror_window` deadlocked inside the TSan runtime under SDL. Done when it passes, or skips under TSan with the runtime named
