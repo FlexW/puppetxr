@@ -113,7 +113,6 @@ CTS results (1.1.63, non-interactive, `-H -T`, 2026-11-24 on an AMD Radeon RX 67
 | Windows (2026-10-22) | cts_vulkan2, cts_vulkan, cts_opengl (WGL), cts_d3d11, cts_d3d12 on an AMD Radeon RX 6700 XT; cts_headless; the four cts_automation passes | 106 cases each for the graphics passes, 0 failing in all ten |
 
 ## 9b. core specification audit (1.1.65, chapters 2-11, every runtime "must")
-- [ ] same-entity spaces stay tracked when the entity is untracked (spec 7.4): `locate_relative` (`src/oxr.cpp`) needs to know both spaces belong to one device; test: a hand's aim located in its grip outside the tracking cone reports TRACKED
 - [ ] optional: PRIMARY_MONO and PRIMARY_STEREO_WITH_FOVEATED_INSET view configurations, MSAA swapchains
 
 ## 10. Windows + macOS

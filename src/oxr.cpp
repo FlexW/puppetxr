@@ -1504,11 +1504,16 @@ namespace
 
 struct OXR_Located
 {
-    Pose pose;
-    Vec3 linear_velocity;
-    Vec3 angular_velocity;
-    b8   valid;
-    b8   tracked;
+    Pose         pose;
+    Vec3         linear_velocity;
+    Vec3         angular_velocity;
+    b8           valid;
+    b8           tracked;
+    // The entity the space was created relative to, spec 7.4: a device and its pose input, Count
+    // for none; offset is the space's pose relative to it
+    OXR_TopLevel device = OXR_TopLevel::Count;
+    SIM_HandPose input  = {};
+    Pose         offset = {};
 };
 
 } // namespace
@@ -1659,6 +1664,8 @@ static OXR_Located locate_world (const OXR_Space* space, const SIM_Sample& sampl
             out.linear_velocity  = head.linear_velocity + zm::cross(head.angular_velocity, out.pose.position - head.pose.position);
             out.angular_velocity = head.angular_velocity;
             out.tracked          = head.tracked;
+            out.device           = OXR_TopLevel::Head;
+            out.offset           = space->offset;
         }
         return out;
     }
@@ -1690,6 +1697,8 @@ static OXR_Located locate_world (const OXR_Space* space, const SIM_Sample& sampl
             out.angular_velocity = head.angular_velocity;
             out.valid            = head.active;
             out.tracked          = head.tracked;
+            out.device           = OXR_TopLevel::Eyes;
+            out.offset           = space->offset;
             return out;
         }
         if (!component || !action->states[side].active || !side_has_device((OXR_TopLevel)side))
@@ -1703,6 +1712,9 @@ static OXR_Located locate_world (const OXR_Space* space, const SIM_Sample& sampl
             out.pose    = zm::pose_mul(sim_detached_hand_pose(sim, hand, component->pose), space->offset);
             out.valid   = sample.devices[(u32)hand].active && sim_get_hand_source(sim, hand) == SIM_HandSource::Hand;
             out.tracked = out.valid;
+            out.device  = (OXR_TopLevel)side;
+            out.input   = component->pose;
+            out.offset  = space->offset;
             return out;
         }
         const SIM_Device       hand   = side_device((OXR_TopLevel)side);
@@ -1721,6 +1733,9 @@ static OXR_Located locate_world (const OXR_Space* space, const SIM_Sample& sampl
         out.angular_velocity = angular;
         out.valid            = device.active && seen;
         out.tracked          = device.tracked;
+        out.device           = (OXR_TopLevel)side;
+        out.input            = component->pose;
+        out.offset           = space->offset;
         return out;
     }
     return out;
@@ -1744,6 +1759,21 @@ static void locate_relative (const OXR_Located& target, const OXR_Located& base,
     if (out_velocity)
     {
         out_velocity->velocityFlags = 0;
+    }
+    // Spec 7.4: spaces created relative to the same entity are valid and tracked in each other
+    // even while the entity is untracked, at the difference of their offsets; rigid on the entity,
+    // they do not move in each other
+    if (target.device != OXR_TopLevel::Count && target.device == base.device && target.input == base.input)
+    {
+        out_pose  = pose_to_xr(zm::pose_relative(base.offset, target.offset));
+        out_flags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+        if (out_velocity)
+        {
+            out_velocity->linearVelocity  = {};
+            out_velocity->angularVelocity = {};
+            out_velocity->velocityFlags   = XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+        }
+        return;
     }
     if (!target.valid || !base.valid)
     {
