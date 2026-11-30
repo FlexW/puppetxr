@@ -227,6 +227,18 @@ both are valid and tracked when both are tracked. Velocities are relative to the
 rotating base, in base coordinates. `xrLocateViews` uses the same path with
 `sim_sample_view`. `LOCAL_FLOOR` is available for 1.1 instances and with `XR_EXT_local_floor`.
 
+- Spec 7.4: spaces created relative to the same entity are valid and tracked in each other even
+  while the entity is untracked, at the difference of their offsets, with zero velocities.
+  `OXR_Located` names the entity: `device`, an `OXR_TopLevel`, and for action spaces `input`, the
+  `SIM_HandPose` the space resolved to. VIEW spaces are on `Head`, gaze spaces on `Eyes`, action
+  spaces on their side and pose: two spaces of one action, or actions bound to the same pose of
+  one hand, put down controller or controller.
+- Not one entity: a hand's aim and its grip (a tracked hand's aim comes from a shoulder pivot that
+  turns with the head, docs/hand-motion.md, Aim, so it is not rigid in the grip); a controller's
+  poses are keyed the same way, though a controller is only untracked while inactive. Nor are two
+  hands, a hand and its put down controller, the gaze and VIEW. Every other space has no entity
+  (`OXR_TopLevel::Count`). Hand joints are not spaces and keep the flags of `XR_EXT_hand_tracking`.
+
 Recentering (spec 7.1): `sim_recenter` and replayed origin changes bump
 `sim_local_origin_change`'s generation.
 
@@ -392,7 +404,8 @@ the frequency hint and unextrapolated poses need `XR_EXT_hand_tracking`; microge
   joint's radius. Scale: 1, or the override the app asks for (joints are not scaled).
 - Hand tracking sees a tracked hand only inside a cone around the head's forward axis
   (`hands.tracking_fov_degrees`, `sim_hand_in_view`, at the sampled time). Outside it the hand's
-  trackers report it inactive and its action poses are invalid. A tracker in wide motion mode
+  trackers report it inactive and its action poses are invalid, except in another space on the
+  same pose of the same hand (spec 7.4, Spaces above). A tracker in wide motion mode
   (the preview's `XrHandTrackingWideMotionModeInfoMETA`, type 1000539000, or every tracker with
   `_mode2`) keeps reporting it, valid but not tracked. Controllers ignore the cone.
 - Microgestures: `swipe_*_meta/click` and `tap_thumb_meta/click` of `ext/hand_interaction_ext`

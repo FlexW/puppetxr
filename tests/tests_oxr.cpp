@@ -17390,6 +17390,7 @@ TEST_F(OxrEyeGazeTest, locating_the_gaze_fills_the_sample_time)
     EXPECT_EQ(gone.time, 0) << "no valid gaze, no sample time";
 }
 
+
 //
 // Body tracking: XR_FB_body_tracking, XR_META_body_tracking_full_body
 //
@@ -18720,6 +18721,187 @@ TEST_F(OxrHandTest, hand_poses_are_lost_outside_the_cameras)
     EXPECT_FALSE(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT);
 }
 
+// Spec 7.4: spaces created relative to the same entity are tracked in each other even while the
+// entity is untracked, at the difference of their offsets
+
+static void expect_located_at_offset (const XrSpaceLocation& location, const XrPosef& offset)
+{
+    EXPECT_EQ(location.locationFlags, (XrSpaceLocationFlags)(XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT));
+    expect_pose_near(location.pose, offset, 1e-6f);
+    const XrSpaceVelocity* velocity = (const XrSpaceVelocity*)location.next;
+    if (velocity)
+    {
+        const XrVector3f& linear  = velocity->linearVelocity;
+        const XrVector3f& angular = velocity->angularVelocity;
+        EXPECT_EQ(velocity->velocityFlags, (XrSpaceVelocityFlags)(XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT));
+        EXPECT_TRUE(linear.x == 0.0f && linear.y == 0.0f && linear.z == 0.0f && angular.x == 0.0f && angular.y == 0.0f && angular.z == 0.0f) << "rigid offsets do not move";
+    }
+}
+
+static const XrPosef SAME_ENTITY_BASE   = { { 0, 0, 0, 1 }, { 0.0f, 0.0f, -0.1f } };
+static const XrPosef SAME_ENTITY_TARGET = { { 0.0f, 0.24740396f, 0.0f, 0.96891242f }, { 0.05f, 0.0f, -0.3f } };
+static const XrPosef SAME_ENTITY_OFFSET = { { 0.0f, 0.24740396f, 0.0f, 0.96891242f }, { 0.05f, 0.0f, -0.2f } }; // target in base
+
+TEST_F(OxrTest, view_spaces_stay_tracked_in_each_other_without_the_head)
+{
+    create_headless_instance();
+    create_session();
+    begin_session();
+    sim_set_device_active(oxr_get_sim(), SIM_Device::Head, false);
+    const XrTime    time     = frame().predictedDisplayTime;
+    const XrSpace   target   = reference_space(XR_REFERENCE_SPACE_TYPE_VIEW, SAME_ENTITY_TARGET);
+    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(target, reference_space(XR_REFERENCE_SPACE_TYPE_LOCAL), time, &location), XR_SUCCESS);
+    EXPECT_EQ(location.locationFlags, (XrSpaceLocationFlags)(XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT)) << "the head is untracked";
+    ASSERT_EQ(xr.xrLocateSpace(target, reference_space(XR_REFERENCE_SPACE_TYPE_VIEW, SAME_ENTITY_BASE), time, &location), XR_SUCCESS);
+    expect_located_at_offset(location, SAME_ENTITY_OFFSET);
+}
+
+// Until the next sync the gaze action stays active though the head is lost
+TEST_F(OxrEyeGazeTest, gaze_spaces_stay_tracked_in_each_other_without_the_head)
+{
+    begin_session();
+    frame();
+    ASSERT_EQ(sync(), XR_SUCCESS);
+    XrSpace                 base   = XR_NULL_HANDLE;
+    XrSpace                 target = XR_NULL_HANDLE;
+    XrActionSpaceCreateInfo info   = { .type = XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = gaze, .poseInActionSpace = SAME_ENTITY_BASE };
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &base), XR_SUCCESS);
+    info.poseInActionSpace = SAME_ENTITY_TARGET;
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &target), XR_SUCCESS);
+    sim_set_device_active(oxr_get_sim(), SIM_Device::Head, false);
+    frame();
+    const XrTime    time     = sim_predicted_display_time(oxr_get_sim());
+    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(target, base, time, &location), XR_SUCCESS);
+    expect_located_at_offset(location, SAME_ENTITY_OFFSET);
+    ASSERT_EQ(xr.xrLocateSpace(target, reference_space(XR_REFERENCE_SPACE_TYPE_VIEW), time, &location), XR_SUCCESS);
+    EXPECT_EQ(location.locationFlags, 0u) << "the gaze and VIEW are two entities";
+}
+
+// The controller's pose action still tracks it after it is turned off, until the next sync
+TEST_F(OxrActionTest, spaces_of_one_action_on_a_controller_turned_off_stay_tracked)
+{
+    suggest_touch_bindings();
+    attach();
+    begin_session();
+    SIM_Sim*                sim    = oxr_get_sim();
+    XrSpace                 base   = XR_NULL_HANDLE;
+    XrSpace                 target = XR_NULL_HANDLE;
+    XrActionSpaceCreateInfo info   = { .type = XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = grip, .subactionPath = hands[1], .poseInActionSpace = SAME_ENTITY_BASE };
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &base), XR_SUCCESS);
+    info.poseInActionSpace = SAME_ENTITY_TARGET;
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &target), XR_SUCCESS);
+    frame();
+    ASSERT_EQ(sync(), XR_SUCCESS);
+    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(target, base, sim_predicted_display_time(sim), &location), XR_SUCCESS);
+    expect_located_at_offset(location, SAME_ENTITY_OFFSET);
+
+    sim_set_device_active(sim, SIM_Device::RightHand, false);
+    frame();
+    const XrActionStateGetInfo get   = { .type = XR_TYPE_ACTION_STATE_GET_INFO, .action = grip, .subactionPath = hands[1] };
+    XrActionStatePose          state = { .type = XR_TYPE_ACTION_STATE_POSE };
+    ASSERT_EQ(xr.xrGetActionStatePose(session, &get, &state), XR_SUCCESS);
+    ASSERT_TRUE(state.isActive) << "no sync yet";
+    ASSERT_EQ(xr.xrLocateSpace(target, reference_space(XR_REFERENCE_SPACE_TYPE_LOCAL), sim_predicted_display_time(sim), &location), XR_SUCCESS);
+    EXPECT_EQ(location.locationFlags, 0u) << "the simulator keeps no last known pose of a controller that is off";
+    ASSERT_EQ(xr.xrLocateSpace(target, base, sim_predicted_display_time(sim), &location), XR_SUCCESS);
+    expect_located_at_offset(location, SAME_ENTITY_OFFSET);
+}
+
+namespace
+{
+struct OxrHandEntityTest : OxrHandTest
+{
+    XrAction aim   = XR_NULL_HANDLE;
+    XrAction point = XR_NULL_HANDLE;
+
+    void SetUp () override
+    {
+        OxrHandTest::SetUp();
+        aim   = make_action("aim", XR_ACTION_TYPE_POSE_INPUT);
+        point = make_action("point", XR_ACTION_TYPE_POSE_INPUT);
+        const XrActionSuggestedBinding bindings[] = {
+            { grip,  path("/user/hand/right/input/grip/pose") },
+            { aim,   path("/user/hand/right/input/aim/pose") },
+            { point, path("/user/hand/right/input/aim/pose") },
+        };
+        const XrInteractionProfileSuggestedBinding suggested = { .type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, .interactionProfile = path("/interaction_profiles/ext/hand_interaction_ext"), .countSuggestedBindings = ARRAY_SIZE(bindings), .suggestedBindings = bindings };
+        ASSERT_EQ(xr.xrSuggestInteractionProfileBindings(instance, &suggested), XR_SUCCESS);
+        attach();
+        begin_session();
+        SIM_Sim* sim = oxr_get_sim();
+        sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+        Pose behind     = sim_get_device_pose(sim, SIM_Device::RightHand);
+        behind.position = sim_get_device_pose(sim, SIM_Device::Head).position + Vec3{ 0.2f, -0.2f, 0.3f };
+        sim_set_device_pose(sim, SIM_Device::RightHand, behind);
+        turn_head(0.0f);
+    }
+
+    XrSpace action_space (XrAction action, const XrPosef& offset)
+    {
+        XrSpace                       space = XR_NULL_HANDLE;
+        const XrActionSpaceCreateInfo info  = { .type = XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = action, .subactionPath = hands[1], .poseInActionSpace = offset };
+        EXPECT_EQ(xr.xrCreateActionSpace(session, &info, &space), XR_SUCCESS);
+        return space;
+    }
+
+    void turn_head (f32 degrees)
+    {
+        SIM_Sim*   sim  = oxr_get_sim();
+        const Pose head = sim_get_device_pose(sim, SIM_Device::Head);
+        sim_set_device_pose(sim, SIM_Device::Head, { .position = head.position, .orientation = zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, degrees * zm::DEG_TO_RAD) });
+        frame();
+        frame();
+        ASSERT_EQ(sync(), XR_SUCCESS);
+    }
+};
+} // namespace
+
+// The right hand is tracked behind the head, outside the hand tracking cone: two spaces of one
+// action, or of two actions on its aim pose, stay tracked in each other while the head turns
+TEST_F(OxrHandEntityTest, spaces_on_a_lost_hands_aim_stay_tracked_in_each_other)
+{
+    const XrSpace base      = action_space(aim, SAME_ENTITY_BASE);
+    const XrSpace spaces[2] = { action_space(aim, SAME_ENTITY_TARGET), action_space(point, SAME_ENTITY_TARGET) };
+    for (f32 degrees : { 0.0f, 30.0f })
+    {
+        turn_head(degrees);
+        const XrTime    time     = sim_predicted_display_time(oxr_get_sim());
+        XrSpaceVelocity velocity = { .type = XR_TYPE_SPACE_VELOCITY };
+        XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION, .next = &velocity };
+        ASSERT_EQ(xr.xrLocateSpace(spaces[0], stage, time, &location), XR_SUCCESS);
+        ASSERT_EQ(location.locationFlags, 0u) << "lost after turning " << degrees;
+        for (XrSpace space : spaces)
+        {
+            ASSERT_EQ(xr.xrLocateSpace(space, base, time, &location), XR_SUCCESS);
+            expect_located_at_offset(location, SAME_ENTITY_OFFSET);
+        }
+    }
+}
+
+// A tracked hand's aim comes from a shoulder pivot that turns with the head (docs/hand-motion.md,
+// Aim), so it is not rigid in the grip and the two are separate entities
+TEST_F(OxrHandEntityTest, a_lost_hands_aim_is_not_located_in_its_grip)
+{
+    const XrPosef identity   = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+    const XrSpace grip_space = action_space(grip, identity);
+    const XrSpace aim_space  = action_space(aim, identity);
+    SIM_Sim*      sim        = oxr_get_sim();
+    const Quat    before     = zm::pose_relative(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Grip), sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim)).orientation;
+    turn_head(30.0f);
+    const Quat after = zm::pose_relative(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Grip), sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim)).orientation;
+    ASSERT_GT(zm::length(zm::rotate(before, { 0.0f, 0.0f, -1.0f }) - zm::rotate(after, { 0.0f, 0.0f, -1.0f })), 0.01f) << "the aim turns in the grip with the head";
+
+    const XrTime    time     = sim_predicted_display_time(sim);
+    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(aim_space, grip_space, time, &location), XR_SUCCESS);
+    EXPECT_EQ(location.locationFlags, 0u);
+    ASSERT_EQ(xr.xrLocateSpace(grip_space, grip_space, time, &location), XR_SUCCESS);
+    expect_located_at_offset(location, identity);
+}
+
 //
 // XR_META_detached_controllers
 //
@@ -18845,6 +19027,30 @@ TEST_F(OxrDetachedTest, a_put_down_controller_reports_under_its_detached_path)
     EXPECT_EQ(current(hands[1]), path("/interaction_profiles/oculus/touch_controller"));
     EXPECT_EQ(current(detached[1]), (XrPath)XR_NULL_PATH);
     EXPECT_FALSE(float_state(press, detached[1]).isActive);
+}
+
+// Spec 7.4: a put down controller and the hand that put it down share a SIM_Device but are two entities
+TEST_F(OxrDetachedTest, a_put_down_controller_is_not_tracked_in_its_lost_hand)
+{
+    SIM_Sim* sim = oxr_get_sim();
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    Pose behind     = sim_get_device_pose(sim, SIM_Device::RightHand);
+    behind.position = sim_get_device_pose(sim, SIM_Device::Head).position + Vec3{ 0.2f, -0.2f, 0.3f };
+    sim_set_device_pose(sim, SIM_Device::RightHand, behind);
+    frame();
+    frame();
+    ASSERT_EQ(sync(), XR_SUCCESS);
+    XrSpace                 controller = XR_NULL_HANDLE;
+    XrSpace                 hand       = XR_NULL_HANDLE;
+    XrActionSpaceCreateInfo info       = { .type = XR_TYPE_ACTION_SPACE_CREATE_INFO, .action = aim, .subactionPath = detached[1], .poseInActionSpace = { { 0, 0, 0, 1 }, { 0, 0, 0 } } };
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &controller), XR_SUCCESS);
+    info.subactionPath = hands[1];
+    ASSERT_EQ(xr.xrCreateActionSpace(session, &info, &hand), XR_SUCCESS);
+    XrSpaceLocation location = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(controller, stage, sim_predicted_display_time(sim), &location), XR_SUCCESS);
+    ASSERT_TRUE(location.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT);
+    ASSERT_EQ(xr.xrLocateSpace(controller, hand, sim_predicted_display_time(sim), &location), XR_SUCCESS);
+    EXPECT_EQ(location.locationFlags, 0u) << "a tracked controller in its lost hand";
 }
 
 //
