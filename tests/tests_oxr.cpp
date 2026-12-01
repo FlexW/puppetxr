@@ -10550,6 +10550,131 @@ TEST_F(OxrPassthroughTest, app_content_composites_over_passthrough)
     EXPECT_EQ(xr.xrDestroySwapchain(swapchain), XR_SUCCESS);
 }
 
+// Passthrough shows what a headset's cameras see; with passthrough_hands the tracked hands are part
+// of it, the app's layers over them as over the real ones
+struct OxrPassthroughHandsTest : OxrPassthroughTest
+{
+    void SetUp () override
+    {
+        os_set_env("PUPPETXR_PASSTHROUGH_HANDS", "1");
+        OxrPassthroughTest::SetUp();
+    }
+
+    void TearDown () override
+    {
+        OxrPassthroughTest::TearDown();
+        os_unset_env("PUPPETXR_PASSTHROUGH_HANDS");
+    }
+};
+
+// The right hand tracked, its palm a hand's length ahead of the eyes and facing them
+static void hold_hand_up ()
+{
+    SIM_Sim* sim = oxr_get_sim();
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    sim_set_device_pose(sim, SIM_Device::RightHand, { { 0.0f, 1.6f, -0.3f }, zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, 0.5f * zm::PI) });
+}
+
+// How many pixels around the view's centre differ from the wall seen there before
+static u32 changed_pixels (const Array<u8>& pixels, u32 width, u32 height, const u8 wall[3])
+{
+    u32 changed = 0;
+    for (f32 y = -0.1f; y <= 0.1f; y += 0.02f)
+    {
+        for (f32 x = -0.1f; x <= 0.1f; x += 0.02f)
+        {
+            const u8* p = OxrVulkanTest::eye_pixel(pixels, width, height, 0, x, y);
+            changed += zm::abs((f32)p[0] - (f32)wall[0]) + zm::abs((f32)p[1] - (f32)wall[1]) + zm::abs((f32)p[2] - (f32)wall[2]) > 30.0f ? 1u : 0u;
+        }
+    }
+    return changed;
+}
+
+TEST_F(OxrPassthroughTest, tracked_hands_stay_out_of_passthrough_by_default)
+{
+    start();
+    look(false);
+    const XrCompositionLayerPassthroughFB composition = passthrough_layer();
+    const XrCompositionLayerBaseHeader*   layers[]    = { (const XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                             pixels      = {};
+    defer { pixels.release(); };
+    u32 width  = 0;
+    u32 height = 0;
+    submit_and_read(layers, 1, pixels, width, height);
+    const u8* center = eye_pixel(pixels, width, height, 0, 0.0f, 0.0f);
+    const u8  wall[3] = { center[0], center[1], center[2] };
+    hold_hand_up();
+    submit_and_read(layers, 1, pixels, width, height);
+    EXPECT_EQ(changed_pixels(pixels, width, height, wall), 0u);
+}
+
+TEST_F(OxrPassthroughHandsTest, tracked_hands_show_in_passthrough)
+{
+    start();
+    look(false);
+    const XrCompositionLayerPassthroughFB composition = passthrough_layer();
+    const XrCompositionLayerBaseHeader*   layers[]    = { (const XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                             pixels      = {};
+    defer { pixels.release(); };
+    u32 width  = 0;
+    u32 height = 0;
+    submit_and_read(layers, 1, pixels, width, height);
+    const u8* center = eye_pixel(pixels, width, height, 0, 0.0f, 0.0f);
+    const u8  wall[3] = { center[0], center[1], center[2] };
+    EXPECT_EQ(changed_pixels(pixels, width, height, wall), 0u) << "controllers are not hands";
+
+    hold_hand_up();
+    submit_and_read(layers, 1, pixels, width, height);
+    EXPECT_GT(changed_pixels(pixels, width, height, wall), 60u);
+    // A skin tone, unlike the red wall: green well above blue's share of a red
+    const u8* hand = eye_pixel(pixels, width, height, 0, 0.0f, 0.0f);
+    EXPECT_GT(hand[1], hand[0] / 2) << (int)hand[0] << " " << (int)hand[1] << " " << (int)hand[2];
+    if (os_env("PUPPETXR_TEST_DUMP_DIR"))
+    {
+        char path[OS_MAX_PATH];
+        cstr_format(path, sizeof(path), "%s/passthrough_hand.png", os_env("PUPPETXR_TEST_DUMP_DIR"));
+        EXPECT_TRUE(oxr_save_screenshot(path));
+    }
+
+    // Back on a controller, the hand is gone again
+    sim_set_hand_source(oxr_get_sim(), SIM_Device::RightHand, SIM_HandSource::Controller);
+    submit_and_read(layers, 1, pixels, width, height);
+    EXPECT_EQ(changed_pixels(pixels, width, height, wall), 0u);
+}
+
+// An app's own hand visual replaces the passthrough hand where it covers it; where the app leaves
+// its layer transparent the passthrough hand shows, as a real hand would
+TEST_F(OxrPassthroughHandsTest, app_content_covers_passthrough_hands)
+{
+    start();
+    look(false);
+    hold_hand_up();
+    const XrSwapchain swapchain = create_swapchain(32, 32, 1);
+    const XrSpace     view      = reference_space(XR_REFERENCE_SPACE_TYPE_VIEW);
+    XrCompositionLayerQuad              quad        = { .type = XR_TYPE_COMPOSITION_LAYER_QUAD, .layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT, .space = view, .eyeVisibility = XR_EYE_VISIBILITY_BOTH, .subImage = { .swapchain = swapchain, .imageRect = { { 0, 0 }, { 32, 32 } } }, .pose = { { 0, 0, 0, 1 }, { 0, 0, -1 } }, .size = { 0.5f, 0.5f } };
+    XrCompositionLayerPassthroughFB     composition = passthrough_layer();
+    const XrCompositionLayerBaseHeader* layers[2]   = { (XrCompositionLayerBaseHeader*)&composition, (XrCompositionLayerBaseHeader*)&quad };
+    Array<u8>                           pixels      = {};
+    defer { pixels.release(); };
+    u32 width  = 0;
+    u32 height = 0;
+
+    render_into(swapchain, { { 0.0f, 1.0f, 0.0f, 1.0f } });
+    submit_and_read(layers, 2, pixels, width, height);
+    EXPECT_RGB(eye_pixel(pixels, width, height, 0, 0.0f, 0.0f), 0, 255, 0);
+
+    render_into(swapchain, { { 0.0f, 0.0f, 0.0f, 0.0f } });
+    submit_and_read(layers, 2, pixels, width, height);
+    const XrCompositionLayerBaseHeader* alone[1] = { (XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                           bare     = {};
+    defer { bare.release(); };
+    submit_and_read(alone, 1, bare, width, height);
+    const u8* through = eye_pixel(pixels, width, height, 0, 0.0f, 0.0f);
+    const u8* hand    = eye_pixel(bare, width, height, 0, 0.0f, 0.0f);
+    EXPECT_RGB(through, hand[0], hand[1], hand[2]);
+    EXPECT_EQ(xr.xrDestroySwapchain(swapchain), XR_SUCCESS);
+}
+
 TEST_F(OxrPassthroughTest, passthrough_layers_are_validated)
 {
     start();

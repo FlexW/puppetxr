@@ -3253,6 +3253,7 @@ void sim_default_config (SIM_Config& config)
     sim_default_face(config.face);
     config.auto_touch           = true;
     config.keyboard_tracking    = true;
+    config.passthrough_hands    = false;
     config.environment_depth    = { .width = 320, .height = 320, .noise_cell = 8 };
     sim_depth_model_preset("quest3", config.environment_depth);
     config.analog_ramp          = 0.5f;
@@ -3697,6 +3698,7 @@ b8 sim_parse_config (SIM_Config& config, const char* json)
 
     json_find_bool(json_find(root, "passthrough"), "default_active", config.passthrough_default_active, config.passthrough_default_active);
     json_find_bool(json_find(root, "keyboard_tracking"), "enabled", config.keyboard_tracking, config.keyboard_tracking);
+    json_find_bool(root, "passthrough_hands", config.passthrough_hands, config.passthrough_hands);
     read_depth_model(json_find(root, "environment_depth"), config.environment_depth);
 
     const JsonValue props = json_find(root, "props");
@@ -3942,6 +3944,10 @@ void sim_apply_env (SIM_Config& config)
     if (const char* value = os_env("PUPPETXR_KEYBOARD_TRACKING"); value && value[0])
     {
         config.keyboard_tracking = !cstr_equal(value, "0");
+    }
+    if (const char* value = os_env("PUPPETXR_PASSTHROUGH_HANDS"); value && value[0])
+    {
+        config.passthrough_hands = !cstr_equal(value, "0");
     }
     if (const char* value = os_env("PUPPETXR_ENVIRONMENT_DEPTH"); value && value[0] && !sim_depth_model_preset(value, config.environment_depth))
     {
@@ -6644,6 +6650,30 @@ const SIM_HandMesh& sim_get_hand_mesh (SIM_Sim* sim, SIM_Device hand)
         sim->hand_meshes_loaded = true;
     }
     return sim->hand_meshes[hand == SIM_Device::LeftHand ? 0 : 1];
+}
+
+void sim_skin_hand_mesh (const SIM_HandMesh& mesh, const SIM_HandJoints& joints, Vec3* out_positions, Vec3* out_normals)
+{
+    ASSERT(out_positions && out_normals);
+    Pose skin[SIM_HAND_JOINT_COUNT];
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        skin[j] = zm::pose_mul(joints.poses[j], zm::pose_inverse(mesh.bind_poses[j]));
+    }
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        Vec3 position = {};
+        Vec3 normal   = {};
+        for (u32 i = 0; i < SIM_HAND_MESH_INFLUENCES; i++)
+        {
+            const Pose& pose = skin[mesh.joints[v][i]];
+            const f32   w    = mesh.weights[v][i];
+            position         = position + zm::transform_point(pose, mesh.positions[v]) * w;
+            normal           = normal + zm::transform_vector(pose, mesh.normals[v]) * w;
+        }
+        out_positions[v] = position;
+        out_normals[v]   = zm::normalize(normal);
+    }
 }
 
 void sim_keyboard_model (SIM_RenderModel& out_model)

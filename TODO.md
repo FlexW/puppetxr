@@ -52,6 +52,8 @@ GPUs:
 - [ ] keyboard tracking checked against a device that tracks keyboards: whether the remote query bit finds the local keyboard, the name and size Meta reports, whether the keyboard space is lost while the cameras do not see it
 - [ ] render models: a way to move a put down controller (puppetxrctl, C API, UI)
 - [ ] hands: a hand scale override is reported but does not scale the joints; `ready_ext` and action states of a hand outside the cone stay active
+- [ ] passthrough hands (`passthrough_hands`, docs/compositor.md, Passthrough hands): hands holding a controller show nothing, where a headset's cameras show the hand around the controller; draw the curled hand (`SIM_HandMotion::ConformingToController`) and the controller's render model, with an `OxrPassthroughHandsTest`
+- [ ] passthrough hands in environment depth: the simulated sensor sees no hands, so `xrSetEnvironmentDepthHandRemovalMETA` changes nothing (docs/openxr.md); add the skinned hands to the depth render and make hand removal take them out again, tested in `OxrDepthTest`
 - [ ] host gamepad drives the simulator: gamepad input in each platform file, sticks/triggers/bumpers/face buttons to both Touch controllers, View held moves the body, deadzone in sim
 - [ ] simulated OpenXR gamepad: `microsoft/xbox_controller` on `/user/gamepad`, a gamepad device with its inputs and four haptic outputs, recording format bump
 
