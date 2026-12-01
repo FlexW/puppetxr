@@ -91,6 +91,16 @@ struct COMP_Props
     u32              mesh_draws_count = {};
 };
 
+// The tracked hands' skinned meshes in room space, one colour per shade of their faces
+struct COMP_Hands
+{
+    R_BufferHandle vertices[COMP_GEOMETRY_SLOTS];
+    R_BufferHandle indices[COMP_GEOMETRY_SLOTS];
+    u32            slot = {};
+    u32            indices_count = {};
+    R_ImageHandle  shades;
+};
+
 // Where one projected geometry landed in this frame's geometry buffers
 struct COMP_GeometryDraw
 {
@@ -184,6 +194,7 @@ struct COMP_Compositor
     u32                 layer_first_draw[COMP_MAX_LAYERS] = {};
     u32                 layer_draws[COMP_MAX_LAYERS] = {};
     COMP_Props          props;
+    COMP_Hands          hands;
     R_RenderPassHandle  resolve_pass;     // XR_FB_composition_layer_depth_test, made with the first depth-tested layer
     R_PipelineHandle    resolve_pipeline;
     R_ImageHandle       resolved;         // projection depth in the compositor's convention, one array layer per layer slot
@@ -584,6 +595,15 @@ static void draw_passthrough_geometry (const COMP_Compositor* comp, R_CmdBufferH
         r_cmd_bind_index_buffer(device, cmd, props.indices[props.slot], 0, false);
         r_cmd_draw_indexed(device, cmd, props.indices_count, 0, 0);
     }
+    if (comp->hands.indices_count)
+    {
+        const COMP_Hands&   hands       = comp->hands;
+        const R_ImageHandle textures[2] = { hands.shades, color_map };
+        r_cmd_bind_textures(device, cmd, pipeline, textures, 2, R_Filter::Linear);
+        r_cmd_bind_vertex_buffer(device, cmd, hands.vertices[hands.slot], 0);
+        r_cmd_bind_index_buffer(device, cmd, hands.indices[hands.slot], 0, false);
+        r_cmd_draw_indexed(device, cmd, hands.indices_count, 0, 0);
+    }
     Mat4 room_to_clip = {};
     memory_copy(room_to_clip.m, clip_from_room, sizeof(room_to_clip.m));
     for (u32 d = 0; d < comp->props.mesh_draws_count; d++)
@@ -607,7 +627,7 @@ static void draw_passthrough_geometry (const COMP_Compositor* comp, R_CmdBufferH
 static void draw_passthrough (const COMP_Compositor* comp, R_CmdBufferHandle cmd, const COMP_Layer& layer, u32 slot, u32 eye, const R_Rect& area)
 {
     R_Device* device = comp->device;
-    if ((!comp->room.indices_count && !comp->props.indices_count && !comp->props.mesh_draws_count) || !layer.style || !layer.eye_visible[eye])
+    if ((!comp->room.indices_count && !comp->props.indices_count && !comp->props.mesh_draws_count && !comp->hands.indices_count) || !layer.style || !layer.eye_visible[eye])
     {
         return;
     }
@@ -1205,8 +1225,11 @@ void comp_destroy (COMP_Compositor* comp)
         r_destroy_buffer(comp->device, comp->geometry_indices[i]);
         r_destroy_buffer(comp->device, comp->props.vertices[i]);
         r_destroy_buffer(comp->device, comp->props.indices[i]);
+        r_destroy_buffer(comp->device, comp->hands.vertices[i]);
+        r_destroy_buffer(comp->device, comp->hands.indices[i]);
     }
     r_destroy_image(comp->device, comp->props.atlas);
+    r_destroy_image(comp->device, comp->hands.shades);
     for (u32 m = 0; m < comp->props.meshes_count; m++)
     {
         release_mesh_model(comp->device, comp->props.meshes[m]);
@@ -1357,6 +1380,79 @@ void comp_set_props (COMP_Compositor* comp, const SIM_Prop* props, const COMP_Pr
     r_flush_buffer(device, p.vertices[p.slot], 0, (u64)vertices_count * sizeof(W_VisualVertex));
     r_flush_buffer(device, p.indices[p.slot], 0, (u64)indices_count * sizeof(u32));
     p.indices_count = indices_count;
+}
+
+// A plain skin tone, not anyone's, in a ramp of shades darkest first, filtered linearly so the
+// shade follows the skinned normals smoothly. Wrapped diffuse light from above and slightly to one
+// side keeps the side away from it soft instead of black
+#define COMP_HAND_RAMP    64
+#define COMP_HAND_AMBIENT 0.42f
+#define COMP_HAND_WRAP    0.5f
+static const Vec3 comp_hand_color = { 0.6f, 0.4f, 0.31f };
+static const Vec3 comp_hand_light = { 0.3f, 0.86f, 0.41f }; // unit length
+
+void comp_set_hands (COMP_Compositor* comp, const COMP_Hand* hands, u32 count, const Pose& room_from_stage)
+{
+    ASSERT(comp);
+    ASSERT(count == 0 || hands);
+    COMP_Hands& h   = comp->hands;
+    h.indices_count = 0;
+    if (count == 0)
+    {
+        return;
+    }
+    R_Device* device = comp->device;
+    if (!h.shades)
+    {
+        u8 texels[COMP_HAND_RAMP * 4] = {};
+        for (u32 s = 0; s < COMP_HAND_RAMP; s++)
+        {
+            const f32 shade   = COMP_HAND_AMBIENT + (1.0f - COMP_HAND_AMBIENT) * (f32)s / (f32)(COMP_HAND_RAMP - 1);
+            texels[s * 4 + 0] = srgb_byte(comp_hand_color.x * shade);
+            texels[s * 4 + 1] = srgb_byte(comp_hand_color.y * shade);
+            texels[s * 4 + 2] = srgb_byte(comp_hand_color.z * shade);
+            texels[s * 4 + 3] = 255;
+        }
+        h.shades = upload_image(device, COMP_HAND_RAMP, 1, R_Format::R8G8B8A8_SRGB, texels, NULL_HANDLE);
+    }
+    h.slot = (h.slot + 1) % COMP_GEOMETRY_SLOTS;
+    if (!h.vertices[h.slot])
+    {
+        h.vertices[h.slot] = r_create_buffer(device, { .size = (u64)2 * SIM_HAND_MESH_MAX_VERTICES * sizeof(W_VisualVertex), .usage_flags = (u32)R_BufferUsageFlags::Vertex, .host_visible = true });
+        h.indices[h.slot]  = r_create_buffer(device, { .size = (u64)2 * SIM_HAND_MESH_MAX_INDICES * sizeof(u32), .usage_flags = (u32)R_BufferUsageFlags::Index, .host_visible = true });
+    }
+    if (!h.shades || !h.vertices[h.slot] || !h.indices[h.slot])
+    {
+        return;
+    }
+    W_VisualVertex* vertices       = (W_VisualVertex*)r_get_buffer_mapped_data(device, h.vertices[h.slot]);
+    u32*            indices        = (u32*)r_get_buffer_mapped_data(device, h.indices[h.slot]);
+    u32             vertices_count = 0;
+    u32             indices_count  = 0;
+    for (u32 i = 0; i < count && i < 2; i++)
+    {
+        const COMP_Hand& hand = hands[i];
+        if (hand.vertices_count > SIM_HAND_MESH_MAX_VERTICES || hand.indices_count > SIM_HAND_MESH_MAX_INDICES)
+        {
+            continue;
+        }
+        const u32 base = vertices_count;
+        for (u32 v = 0; v < hand.vertices_count; v++)
+        {
+            const Vec3 normal  = zm::rotate(room_from_stage.orientation, hand.normals[v]);
+            const f32  light   = zm::clamp((zm::dot(normal, comp_hand_light) + COMP_HAND_WRAP) / (1.0f + COMP_HAND_WRAP), 0.0f, 1.0f);
+            const f32  u       = (0.5f + light * (f32)(COMP_HAND_RAMP - 1)) / (f32)COMP_HAND_RAMP;
+            vertices[base + v] = { zm::transform_point(room_from_stage, hand.positions[v]), { u, 0.5f } };
+        }
+        for (u32 k = 0; k < hand.indices_count; k++)
+        {
+            indices[indices_count++] = base + (u32)hand.indices[k];
+        }
+        vertices_count += hand.vertices_count;
+    }
+    r_flush_buffer(device, h.vertices[h.slot], 0, (u64)vertices_count * sizeof(W_VisualVertex));
+    r_flush_buffer(device, h.indices[h.slot], 0, (u64)indices_count * sizeof(u32));
+    h.indices_count = indices_count;
 }
 
 void comp_compose (COMP_Compositor* comp, const COMP_Layer* layers, u32 layers_count, COMP_ViewMode mode)

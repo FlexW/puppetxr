@@ -6980,6 +6980,36 @@ static XrResult place_curved_layer (const OXR_Session* sess, XrSpace space_handl
 #define OXR_PASSTHROUGH_NEAR 0.05f
 #define OXR_PASSTHROUGH_FAR  1000.0f
 
+// Tracked hands in passthrough (config passthrough_hands): what a headset's cameras would show of
+// the user's own hands, behind everything the app draws, as the real ones are
+static void set_passthrough_hands (OXR_Session* sess, const SIM_Sample& sample)
+{
+    OXR_Runtime*       rt  = runtime();
+    SIM_Sim*           sim = rt->sim;
+    // NOLINTNEXTLINE(misc-use-anonymous-namespace): too large for the stack, used under the runtime lock only
+    static Vec3        positions[2][SIM_HAND_MESH_MAX_VERTICES];
+    // NOLINTNEXTLINE(misc-use-anonymous-namespace): as positions
+    static Vec3        normals[2][SIM_HAND_MESH_MAX_VERTICES];
+    COMP_Hand          hands[2] = {};
+    u32                count    = 0;
+    for (u32 i = 0; i < 2 && sim_get_config(sim).passthrough_hands; i++)
+    {
+        const SIM_Device       hand   = i == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand;
+        const SIM_DeviceState& device = sample.devices[(u32)hand];
+        if (sim_get_hand_source(sim, hand) != SIM_HandSource::Hand || !device.active)
+        {
+            continue;
+        }
+        SIM_HandJoints joints = {};
+        sim_hand_joints(sim, hand, device.pose, SIM_HandMotion::Unobstructed, joints);
+        const SIM_HandMesh& mesh = sim_get_hand_mesh(sim, hand);
+        sim_skin_hand_mesh(mesh, joints, positions[count], normals[count]);
+        hands[count] = { .positions = positions[count], .normals = normals[count], .vertices_count = mesh.vertices_count, .indices = mesh.indices, .indices_count = mesh.indices_count };
+        count++;
+    }
+    comp_set_hands(sess->compositor, hands, count, rt->room_from_stage);
+}
+
 static void render_cameras (const OXR_Session* sess, OXR_SessionHandle session, XrTime display_time, const SIM_Sample& sample);
 static void render_depth   (const OXR_Session* sess, OXR_SessionHandle session, XrTime display_time, const SIM_Sample& sample);
 
@@ -7541,6 +7571,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
         models[i]                  = model ? COMP_PropModel{ model->model, model->serial } : COMP_PropModel{};
     }
     comp_set_props(sess->compositor, props, models, props_count, shown_time, rt->room_from_stage);
+    set_passthrough_hands(sess, sample);
     {
         PROF_ZONE("compose");
         comp_compose(sess->compositor, layers, layers_count, (COMP_ViewMode)rt->mirror_view);

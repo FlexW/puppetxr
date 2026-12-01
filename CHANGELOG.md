@@ -7,6 +7,7 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- Tracked hands in passthrough (`passthrough_hands`, `PUPPETXR_PASSTHROUGH_HANDS=1`): a skinned hand where a headset's cameras show the real one, under the app's layers, so apps that draw no hand over passthrough show hands too and apps that draw their own cover it (`docs/config.md`).
 - A logo: in the README, and as the mirror window's icon on Windows and X11.
 - Arch Linux packages in the AUR: `puppetxr`, `puppetxr-bin` and `puppetxr-git`; the README lists how to install on each platform.
 - Fixed: a tracked hand aimed like a Touch controller, so `puppetxrctl point` bent the hand back with its palm towards the person (#28). It now aims as a Quest 3 does, measured with the recorder: from about the shoulder through a point in front of the palm, the wrist adding a little (`hands.aim`, `docs/hand-motion.md`, Aim). Apps that draw a hand ray see it start and point elsewhere.
