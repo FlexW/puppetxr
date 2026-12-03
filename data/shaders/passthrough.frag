@@ -106,8 +106,8 @@ R_FRAGMENT_MAIN_BEGIN
     }
 
     // Edges of the imagery, drawn on top of the mapped colors
-    uint  packed     = push.edge_color;
-    vec4  edge_color = vec4(float(packed & 255u), float((packed >> 8u) & 255u), float((packed >> 16u) & 255u), float(packed >> 24u)) / 255.0;
+    uint  edge_bits  = push.edge_color;
+    vec4  edge_color = vec4(float(edge_bits & 255u), float((edge_bits >> 8u) & 255u), float((edge_bits >> 16u) & 255u), float(edge_bits >> 24u)) / 255.0;
     float edge       = smoothstep(0.02, 0.08, length(vec2(dFdx(luma), dFdy(luma)))) * edge_color.a;
     color.rgb        = mix(color.rgb, srgb_decode(edge_color.rgb), edge);
 
