@@ -13,6 +13,7 @@ config start with **Breaking:**.
 - **Breaking:** pointing a tracked hand (`puppetxrctl point`, `point_hand` with a null ray) hits (u, v) at 1 m, as its ray now crosses the eye's at one point only; `point ... at <m>` and `point_hand_at` (API version 4) give the distance. Controllers still hit at any distance.
 - **Breaking:** recording format 7 holds how tracked hands aim; format 1 to 6 recordings still read and replay with the old aim.
 - `hands.aim` in the config: `quest3`, `grip` or a model of its own, so other headsets' hand aim can be set.
+- Fixed: the mirror window showed only every second frame of an app running a little faster than the display (41 of 83 frames a second on a 60 Hz display) and dropped frames of an app at the display's rate that came a little early; it now presents once per display refresh.
 
 ## 0.2.0 - 2026-11-26
 

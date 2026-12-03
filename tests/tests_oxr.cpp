@@ -5926,6 +5926,54 @@ TEST_F(OxrVulkanRealWindowTest, the_mirror_presents_at_most_at_the_display_rate)
     EXPECT_LE((f64)presents, seconds * (f64)rt->window_refresh_hz + 2.0);
 }
 
+// Presents of frames arriving every frame_ns to a display refreshing every period_ns, over one
+// second; jitter_ns moves every other frame that much earlier
+static u32 mirror_presents (u64 frame_ns, u64 period_ns, u64 jitter_ns, u64* out_shortest = nullptr)
+{
+    u64 due      = 0;
+    u64 last     = 0;
+    u32 presents = 0;
+    u64 shortest = ~0ull;
+    for (u64 i = 1; i * frame_ns <= 1000000000ull; i++)
+    {
+        const u64 now = i * frame_ns - (i % 2 ? jitter_ns : 0);
+        if (oxr_mirror_present_due(due, now, period_ns))
+        {
+            shortest = presents ? zm::min(shortest, now - last) : shortest;
+            last     = now;
+            presents++;
+        }
+    }
+    if (out_shortest)
+    {
+        *out_shortest = shortest;
+    }
+    return presents;
+}
+
+// Regression: the mirror presented only once a whole display period had passed since its last
+// present, so an app at 83 fps on a 60 Hz display had every second frame dropped (41 a second)
+// and an app at 60 fps with jitter lost the frames that came a little early
+TEST(OxrMirrorPacingTest, the_mirror_presents_as_often_as_the_display_refreshes)
+{
+    const u64 hz60 = 16666667;
+    EXPECT_GE(mirror_presents(12048193, hz60, 0), 59u) << "83 fps on 60 Hz";
+    EXPECT_LE(mirror_presents(12048193, hz60, 0), 61u);
+    EXPECT_GE(mirror_presents(hz60, hz60, 1000000), 59u) << "60 fps, every other frame 1 ms early";
+    EXPECT_EQ(mirror_presents(25000000, hz60, 0), 40u) << "slower than the display: every frame";
+    u64 shortest = 0;
+    EXPECT_LE(mirror_presents(4166666, hz60, 0, &shortest), 61u) << "240 fps on 60 Hz";
+    EXPECT_GE(shortest, hz60 / 2) << "never two presents in a burst";
+    EXPECT_EQ(mirror_presents(4166666, 0, 0), 240u) << "an unknown display rate limits nothing";
+
+    // After a stall the mirror catches up by at most one present
+    u64 due = 0;
+    EXPECT_TRUE(oxr_mirror_present_due(due, 1000000000ull, hz60));
+    EXPECT_TRUE(oxr_mirror_present_due(due, 3000000000ull, hz60));
+    EXPECT_TRUE(oxr_mirror_present_due(due, 3000000000ull + 1000000, hz60));
+    EXPECT_FALSE(oxr_mirror_present_due(due, 3000000000ull + 2000000, hz60));
+}
+
 // A window whose last present is still on the GPU makes the next acquire wait; frames then skip
 // the mirror instead. Once the GPU is done it is free again
 TEST_F(OxrVulkanRealWindowTest, the_window_is_busy_only_while_its_last_present_is_on_the_gpu)

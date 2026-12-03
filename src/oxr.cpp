@@ -4549,6 +4549,19 @@ void oxr_set_mirror_view (SIM_MirrorView view)
     runtime()->mirror_view = view;
 }
 
+b8 oxr_mirror_present_due (u64& due_ns, u64 now_ns, u64 period_ns)
+{
+    if (now_ns < due_ns)
+    {
+        return false;
+    }
+    // The due time advances a display period per present, not a period after each present: frames
+    // a little faster than the display, or early by a little jitter, would otherwise miss every
+    // other refresh. A frame late by more than a period resets it, so a stall gives no burst
+    due_ns = zm::max(due_ns + period_ns, now_ns);
+    return true;
+}
+
 b8 oxr_frame_ready ()
 {
     const OXR_Lock lock(__func__);
@@ -6367,10 +6380,12 @@ static void present_frame (OXR_Runtime* rt, OXR_Session* sess)
         }
     }
 
-    // At most at the display's rate: the window server holds a presented drawable until its next
+    // At the display's rate: the window server holds a presented drawable until its next
     // composite, and at 124 presents a second all three were held and the acquire waited
-    const u64 now = os_monotonic_ns();
-    if (rt->window_refresh_hz > 0.0f && now - sess->window_presented_ns < (u64)(1e9f / rt->window_refresh_hz))
+    const u64 now    = os_monotonic_ns();
+    const u64 period = rt->window_refresh_hz > 0.0f ? (u64)(1e9f / rt->window_refresh_hz) : 0;
+    u64       due    = sess->window_present_due_ns;
+    if (!oxr_mirror_present_due(due, now, period))
     {
         return;
     }
@@ -6380,7 +6395,8 @@ static void present_frame (OXR_Runtime* rt, OXR_Session* sess)
         PROF_ZONE("mirror skipped");
         return;
     }
-    sess->window_presented_ns = now;
+    sess->window_present_due_ns = due;
+    sess->window_presented_ns   = now;
 
     R_ImageHandle window_image;
     if (!r_window_acquire(device, sess->window_swapchain, window_image))

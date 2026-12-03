@@ -31,6 +31,7 @@ void         oxr_show_ui         (b8 shown);           // the panels, as control
 b8           oxr_mouse_captured  ();                   // the mirror window holds the mouse
 void         oxr_set_lens_mask   (b8 on);              // views.lens_mask while running; sessions get XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR
 void         oxr_set_mirror_view (SIM_MirrorView view);
+b8           oxr_mirror_present_due (u64& due_ns, u64 now_ns, u64 period_ns); // the mirror presents a frame at now_ns; due_ns: when the next one may, period_ns: the display's, 0 if unknown
 
 // The welcome overlay of the mirror window; the key is handled as if pressed in the window
 b8           oxr_welcome_key     (OS_Key key, b8 editing_text = false); // true when the overlay consumed it; editing_text: an ImGui text field has the keyboard
