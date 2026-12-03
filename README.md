@@ -42,6 +42,8 @@ Agents working on this repository: read `AGENTS.md`.
   (`docs/face-tracking.md`)
 - Simulated rooms with passthrough, passthrough camera images, scene mesh, semantic entities,
   anchors and raycasts; tracking drift (a step or a steady rate) to test world locking
+- Tracked hands in passthrough (`passthrough_hands`): a skinned hand where a headset's cameras
+  show the real one, under the app's layers, so an app's own hand visual covers it
 - Environment depth from a simulated Quest 3 sensor: its rate, latency, view offset and noise,
   measured on the headset, all configurable and deterministic; environment raycasts read the same
   sensor, with the lag, noise, coverage and statuses of a Quest 3's
