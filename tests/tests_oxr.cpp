@@ -5963,7 +5963,7 @@ TEST(OxrMirrorPacingTest, the_mirror_presents_as_often_as_the_display_refreshes)
     EXPECT_EQ(mirror_presents(25000000, hz60, 0), 40u) << "slower than the display: every frame";
     u64 shortest = 0;
     EXPECT_LE(mirror_presents(4166666, hz60, 0, &shortest), 61u) << "240 fps on 60 Hz";
-    EXPECT_GE(shortest, hz60 / 2) << "never two presents in a burst";
+    EXPECT_GE(shortest, hz60 / 2) << "even frames never present twice within half a period; jittered ones may";
     EXPECT_EQ(mirror_presents(4166666, 0, 0), 240u) << "an unknown display rate limits nothing";
 
     // After a stall the mirror catches up by at most one present
