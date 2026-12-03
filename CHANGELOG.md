@@ -14,6 +14,7 @@ config start with **Breaking:**.
 - **Breaking:** recording format 7 holds how tracked hands aim; format 1 to 6 recordings still read and replay with the old aim.
 - `hands.aim` in the config: `quest3`, `grip` or a model of its own, so other headsets' hand aim can be set.
 - Fixed: two spaces on the same pose of a hand or controller (two spaces of one action), two VIEW spaces or two gaze spaces were not located in each other while the hand or head was lost; spec 7.4 keeps them valid and tracked at the difference of their offsets.
+- Fixed: `XR_KHR_composition_layer_color_scale_bias` on a passthrough layer was ignored, so passthrough tinted through Unity's `OVRPassthroughLayer` colour scale and offset showed untinted; the scale and bias now tint the styled passthrough, as on Quest.
 
 ## 0.2.0 - 2026-11-26
 

@@ -33,7 +33,7 @@ Totals: 99 done, 1 partial, 147 no, 16 n/a; effort S 105, M 88, L 43, XL 8, plat
 | extension | status | effort | notes |
 |---|---|---|---|
 | `XR_KHR_binding_modification` | done | S | carries the dpad and analog threshold modifications; docs/openxr.md "Binding modifiers" |
-| `XR_KHR_composition_layer_color_scale_bias` | done | S | applied to the unpremultiplied color, negative scale clamped to 0 |
+| `XR_KHR_composition_layer_color_scale_bias` | done | S | applied to the unpremultiplied color, negative scale clamped to 0; passthrough layers too, after the style |
 | `XR_KHR_composition_layer_depth` | done | S | depth infos validated; the compositor uses them for XR_FB_composition_layer_depth_test |
 | `XR_KHR_convert_timespec_time` | done | S | XrTime and CLOCK_MONOTONIC related at the last frame; on Windows the UTC wall clock, as the CTS reads it there and MRUK converts passthrough camera timestamps with it |
 | `XR_KHR_extended_result_name_lengths` | no | S | longer result names |

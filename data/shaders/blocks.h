@@ -49,19 +49,24 @@
     F(int,   depth_layer)
 
 /* adjust: texture opacity, brightness, contrast, saturation.
-   color_map: 0 none, 1 mono to rgba, 2 mono to mono, 3 brightness contrast saturation */
+   color_scale, color_bias: XR_KHR_composition_layer_color_scale_bias of the layer, applied to the
+   styled imagery when flags has COMP_PASSTHROUGH_COLOR_TRANSFORM.
+   edge_color: RGBA8, red in the low byte.
+   flags: the color map in the low byte (0 none, 1 mono to rgba, 2 mono to mono, 3 brightness
+   contrast saturation, 4 and 5 LUTs), then COMP_PASSTHROUGH_* bits */
+#define COMP_PASSTHROUGH_COLOR_MAP_MASK  255u
+#define COMP_PASSTHROUGH_SOURCE_ALPHA    256u
+#define COMP_PASSTHROUGH_DEPTH_PASS      512u /* only depth, the color left as it is */
+#define COMP_PASSTHROUGH_COLOR_TRANSFORM 1024u
 #define COMP_PASSTHROUGH_PUSH_FIELDS(F, A) \
-    F(mat4, clip_from_room)                \
-    F(vec4, edge_color)                    \
-    F(vec4, adjust)                        \
-    F(int,  color_map)                     \
-    F(int,  source_alpha)                  \
-    F(int,  lut_resolution)                \
-    F(float, lut_weight)                   \
-    F(int,  depth_pass) /* 1: only depth, the color left as it is */ \
-    F(int,  padding0)                      \
-    F(int,  padding1)                      \
-    F(int,  padding2)
+    F(mat4,  clip_from_room)               \
+    F(vec4,  adjust)                       \
+    F(vec4,  color_scale)                  \
+    F(vec4,  color_bias)                   \
+    F(uint,  edge_color)                   \
+    F(uint,  flags)                        \
+    F(int,   lut_resolution)               \
+    F(float, lut_weight)
 
 #define COMP_DEPTH_PUSH_FIELDS(F, A) \
     F(mat4, clip_from_room)

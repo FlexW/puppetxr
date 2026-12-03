@@ -356,12 +356,13 @@ static b8 ensure_resolved (COMP_Compositor* comp, u32 layers)
     return true;
 }
 
-// The passthrough imagery is blended once per pixel, from its nearest surface: a depth pass with
-// depth_pass set writes the nearest depth and no color, then the color pass meets only the nearest
-// surface at its depth. Blending every triangle that passed the test as it was drawn showed the
-// surfaces behind through a dimmed layer. Both passes use this one pipeline, so a surface has the
-// same depth in both passes (the specification promises it only for the same pipeline state). A
-// pixel where two surfaces tie in depth, on the outline of a closed shape, may still blend twice
+// The passthrough imagery is blended once per pixel, from its nearest surface: a depth pass
+// (COMP_PASSTHROUGH_DEPTH_PASS) writes the nearest depth and no color, then the color pass meets
+// only the nearest surface at its depth. Blending every triangle that passed the test as it was
+// drawn showed the surfaces behind through a dimmed layer. Both passes use this one pipeline, so a
+// surface has the same depth in both passes (the specification promises it only for the same
+// pipeline state). A pixel where two surfaces tie in depth, on the outline of a closed shape, may
+// still blend twice
 static R_PipelineHandle create_passthrough_pipeline (const COMP_Compositor* comp)
 {
     return r_create_pipeline(comp->device, {
@@ -547,12 +548,22 @@ static void upload_color_luts (COMP_Compositor* comp, const COMP_PassthroughStyl
     comp->color_lut_atlases[slot] = upload_image(comp->device, COMP_COLOR_LUT_ATLAS_WIDTH, COMP_COLOR_LUT_ATLAS_HEIGHT, R_Format::R8G8B8A8_UNORM, comp->color_lut_pixels, comp->color_lut_atlases[slot]);
 }
 
+static u32 pack_unorm8 (const f32 rgba[4])
+{
+    u32 packed = 0;
+    for (u32 c = 0; c < 4; c++)
+    {
+        packed |= (u32)(zm::clamp(rgba[c], 0.0f, 1.0f) * 255.0f + 0.5f) << (c * 8);
+    }
+    return packed;
+}
+
 // The room and the props: the depth pass or the color pass
 static void draw_passthrough_geometry (const COMP_Compositor* comp, R_CmdBufferHandle cmd, b8 depth_pass, COMP_PassthroughPush push, const f32 clip_from_room[16], R_ImageHandle color_map)
 {
     R_Device*              device   = comp->device;
     const R_PipelineHandle pipeline = comp->passthrough_pipeline;
-    push.depth_pass                 = depth_pass ? 1 : 0;
+    push.flags                      = depth_pass ? push.flags | COMP_PASSTHROUGH_DEPTH_PASS : push.flags & ~COMP_PASSTHROUGH_DEPTH_PASS;
     r_cmd_bind_pipeline(device, cmd, pipeline);
     r_cmd_push_constants(device, cmd, pipeline, &push, sizeof(push));
     if (comp->room.indices_count)
@@ -605,14 +616,16 @@ static void draw_passthrough (const COMP_Compositor* comp, R_CmdBufferHandle cmd
     // A LUT atlas that could not be made leaves the imagery unmapped
     const b8             luts      = uses_color_luts(style) && comp->color_lut_atlases[slot];
     const R_ImageHandle  color_map = luts ? comp->color_lut_atlases[slot] : comp->luts[slot];
+    const u32            map       = uses_color_luts(style) && !luts ? (u32)COMP_ColorMap::None : (u32)style.color_map;
     COMP_PassthroughPush push      = {
-        .edge_color     = { style.edge_color[0], style.edge_color[1], style.edge_color[2], style.edge_color[3] },
         .adjust         = { style.opacity, style.brightness, style.contrast, style.saturation },
-        .color_map      = uses_color_luts(style) && !luts ? (i32)COMP_ColorMap::None : (i32)style.color_map,
-        .source_alpha   = layer.source_alpha,
+        .edge_color     = pack_unorm8(style.edge_color),
+        .flags          = map | (layer.source_alpha ? COMP_PASSTHROUGH_SOURCE_ALPHA : 0u) | (layer.color_transform ? COMP_PASSTHROUGH_COLOR_TRANSFORM : 0u),
         .lut_resolution = (i32)(style.color_lut_resolutions[0] | style.color_lut_resolutions[1] << 8),
         .lut_weight     = style.color_lut_weight,
     };
+    memory_copy(push.color_scale, layer.color_scale, sizeof(push.color_scale));
+    memory_copy(push.color_bias, layer.color_bias, sizeof(push.color_bias));
     memory_copy(push.clip_from_room, layer.clip_from_room[eye], sizeof(push.clip_from_room));
 
     // Every passthrough layer sees only the room, never an earlier passthrough layer's depth. A
