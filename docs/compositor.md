@@ -413,17 +413,18 @@ whether the attachment rounds or truncates. `RenderDepthTest.packed_depth_upload
 checks all 65536 values on every backend that reads depth back. Each image has its own packed
 image and buffers, so an upload never waits for the GPU.
 
-Passthrough hands (`comp_set_hands`, config `passthrough_hands`): `xrEndFrame` skins each hand
-tracked as a hand (`sim_skin_hand_mesh`, linear blend over the joints of `sim_hand_joints`) at the
-shown time and hands both meshes to the compositor, which writes them in room space into a
-double-buffered vertex buffer (`COMP_Hands`, `COMP_GEOMETRY_SLOTS`). `draw_passthrough_geometry`
-draws them after the props, in the same depth and colour passes, so the room and props occlude them
-by depth and every passthrough style applies to them. Unlit like the props, so the light is baked per vertex: wrapped
-diffuse from a fixed room direction (`comp_hand_light`, `COMP_HAND_WRAP`) picks a place in a 64 texel
-ramp of `comp_hand_color` (`COMP_HAND_RAMP`, from `COMP_HAND_AMBIENT` up), sampled linearly so the
-shade follows the skinned normals smoothly. Being part of
-passthrough, they lie below every app layer: an app's hand mesh covers them, a transparent pixel or
-an app's depth-only hand cutout shows them.
+The user's body (`comp_set_body`, config `body.visible`, docs/body-tracking.md, Visible body):
+`xrEndFrame` skins the body mesh at the shown time and adds the controllers the hands hold
+(`skin_body` in `src/oxr.cpp`), and the compositor writes it in room space into a double-buffered
+vertex buffer (`COMP_Body`, `COMP_GEOMETRY_SLOTS`). `draw_passthrough_geometry` draws it after the
+props, in the same depth and colour passes, so the room and props occlude it by depth and every
+passthrough style applies to it. Unlit like the props, so the light is baked per vertex: wrapped
+diffuse from a fixed room direction (`comp_body_light`, `COMP_BODY_WRAP`) picks a place in a 64
+texel ramp per material (`COMP_BODY_RAMP`, from `COMP_BODY_AMBIENT` up): skin, shirt, trousers,
+shoes, then a row per part colour of the held controller, uploaded again when those colours change.
+Sampled linearly, the shade follows the skinned normals smoothly. Being part of passthrough, the
+body lies below every app layer: an app's hand mesh covers it, a transparent pixel or an app's
+depth-only hand cutout shows it. Passthrough camera images draw it too.
 
 Passthrough cameras (`COMP_CameraTarget`, `XR_METAX1_passthrough_camera_data`): a colour and a
 depth image in the compositor's formats with a framebuffer of `render_pass`.

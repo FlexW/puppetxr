@@ -3394,6 +3394,147 @@ u16 w_trace_depth_texel (const W_World* world, const W_Instance* instances, u32 
     return trace_depth_texel(world, prepared, prepared_count, view, tl, tr, td + (tu - td) * ((f32)y + 0.5f) / (f32)height, near, width, x);
 }
 
+namespace
+{
+
+// A corner in texels (x right, y up, texel centres at integers) and its inverse view depth, which is
+// linear across the screen
+struct W_RasterCorner
+{
+    f32 x;
+    f32 y;
+    f32 w;
+};
+
+} // namespace
+
+static void raster_triangle (const W_RasterCorner& a, const W_RasterCorner& b, const W_RasterCorner& c, f32 near, u32 width, u32 height, u16* inout_image)
+{
+    // Counter-clockwise seen from outside, a front face is counter-clockwise on screen (y up): the
+    // nearest surface of a closed mesh is always a front face
+    const f32 area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (!(area > 0.0f) || !zm::is_finite(area))
+    {
+        return;
+    }
+    const f32 left   = zm::max(zm::ceil(zm::min(a.x, zm::min(b.x, c.x))), 0.0f);
+    const f32 right  = zm::min(zm::floor(zm::max(a.x, zm::max(b.x, c.x))), (f32)width - 1.0f);
+    const f32 bottom = zm::max(zm::ceil(zm::min(a.y, zm::min(b.y, c.y))), 0.0f);
+    const f32 top    = zm::min(zm::floor(zm::max(a.y, zm::max(b.y, c.y))), (f32)height - 1.0f);
+    if (left > right || bottom > top)
+    {
+        return;
+    }
+    const f32 inverse_area = 1.0f / area;
+    for (u32 row = (u32)bottom; row <= (u32)top; row++)
+    {
+        const f32 y = (f32)row;
+        for (u32 column = (u32)left; column <= (u32)right; column++)
+        {
+            const f32 x = (f32)column;
+            // Barycentric weights of the texel centre; on an edge it counts, so meshes have no cracks
+            const f32 wa = ((b.x - x) * (c.y - y) - (b.y - y) * (c.x - x)) * inverse_area;
+            const f32 wb = ((c.x - x) * (a.y - y) - (c.y - y) * (a.x - x)) * inverse_area;
+            const f32 wc = 1.0f - wa - wb;
+            if (wa < 0.0f || wb < 0.0f || wc < 0.0f)
+            {
+                continue;
+            }
+            const f32 inverse = wa * a.w + wb * b.w + wc * c.w;
+            const f32 value   = zm::clamp(zm::round((1.0f - near * inverse) * 65535.0f), 0.0f, 65535.0f);
+            u16&      texel   = inout_image[(usize)row * width + column];
+            if ((u16)value < texel)
+            {
+                texel = (u16)value;
+            }
+        }
+    }
+}
+
+void w_raster_depth (const Vec3* positions, u32 vertices_count, const u32* indices, u32 indices_count, const Pose& view, const Fov& fov, f32 near, u32 width, u32 height, f32* scratch, u16* inout_image)
+{
+    ASSERT(near > 0.0f && inout_image && (indices_count == 0 || (positions && indices && scratch)));
+    const f32 tl = zm::tan(fov.angle_left);
+    const f32 tr = zm::tan(fov.angle_right);
+    const f32 tu = zm::tan(fov.angle_up);
+    const f32 td = zm::tan(fov.angle_down);
+    if (!depth_view_valid(view, tl, tr, tu, td, near))
+    {
+        return;
+    }
+    // Clipped just before the eye, not at near: what is nearer than near reads 0, as traced
+    const f32  clip   = near * 0.01f;
+    const Pose inv    = zm::pose_inverse(view);
+    const auto corner = [&](Vec3 p) {
+        const f32 z = -p.z;
+        return W_RasterCorner{ ((p.x / z) - tl) / (tr - tl) * (f32)width - 0.5f, ((p.y / z) - td) / (tu - td) * (f32)height - 0.5f, 1.0f / z };
+    };
+    // Every vertex once: its position in the view and, in front of the clip plane, its corner
+    for (u32 v = 0; v < vertices_count; v++)
+    {
+        f32*       out = scratch + (usize)v * W_RASTER_SCRATCH;
+        const Vec3 p   = zm::transform_point(inv, positions[v]);
+        const W_RasterCorner c = -p.z > clip ? corner(p) : W_RasterCorner{};
+        out[0] = p.x;
+        out[1] = p.y;
+        out[2] = p.z;
+        out[3] = c.x;
+        out[4] = c.y;
+        out[5] = c.w;
+    }
+    const auto at = [&](u32 v) { return Vec3{ scratch[(usize)v * W_RASTER_SCRATCH], scratch[(usize)v * W_RASTER_SCRATCH + 1], scratch[(usize)v * W_RASTER_SCRATCH + 2] }; };
+    const auto projected = [&](u32 v) { return W_RasterCorner{ scratch[(usize)v * W_RASTER_SCRATCH + 3], scratch[(usize)v * W_RASTER_SCRATCH + 4], scratch[(usize)v * W_RASTER_SCRATCH + 5] }; };
+    for (u32 t = 0; t + 2 < indices_count; t += 3)
+    {
+        const u32 i0 = indices[t];
+        const u32 i1 = indices[t + 1];
+        const u32 i2 = indices[t + 2];
+        if (i0 >= vertices_count || i1 >= vertices_count || i2 >= vertices_count)
+        {
+            continue;
+        }
+        const Vec3 in[3]  = { at(i0), at(i1), at(i2) };
+        u32        front  = 0;
+        for (const Vec3& p : in)
+        {
+            front += -p.z > clip ? 1u : 0u;
+        }
+        if (front == 0)
+        {
+            continue;
+        }
+        if (front == 3)
+        {
+            raster_triangle(projected(i0), projected(i1), projected(i2), near, width, height, inout_image);
+            continue;
+        }
+        // Sutherland-Hodgman against the plane z = -clip: at most four corners
+        Vec3 out[4];
+        u32  count = 0;
+        for (u32 k = 0; k < 3; k++)
+        {
+            const Vec3& p    = in[k];
+            const Vec3& q    = in[(k + 1) % 3];
+            const b8    p_in = -p.z > clip;
+            const b8    q_in = -q.z > clip;
+            if (p_in)
+            {
+                out[count++] = p;
+            }
+            if (p_in != q_in)
+            {
+                const f32 s  = (-clip - p.z) / (q.z - p.z);
+                out[count++] = p + (q - p) * s;
+            }
+        }
+        const W_RasterCorner first = corner(out[0]);
+        for (u32 k = 1; k + 1 < count; k++)
+        {
+            raster_triangle(first, corner(out[k]), corner(out[k + 1]), near, width, height, inout_image);
+        }
+    }
+}
+
 b8 w_raycast_instances (const W_Instance* instances, u32 instances_count, Vec3 origin, Vec3 direction, f32 max_distance, W_RaycastHit& out_hit, u32& out_index)
 {
     const f32 length = zm::length(direction);

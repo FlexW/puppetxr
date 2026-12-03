@@ -391,3 +391,9 @@ that takes the shape and keeps it (`sim_gesture_from_shape`), loads it and write
   sessions stay out.
 - Gestures drive controllers too (Controllers).
 - Users' gestures load from disk at startup and at runtime (Loading).
+
+## Thumb on a held controller
+
+A hand conforming to its controller puts its thumb on the control it touches (`aim_thumb` in
+`src/sim.cpp`; targets from the controller's render model, docs/body-tracking.md, Visible body):
+`Sim.the_thumb_of_a_held_controller_goes_to_what_it_touches`.

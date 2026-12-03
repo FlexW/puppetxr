@@ -607,6 +607,37 @@ struct SIM_HandMesh
     u32  indices_count;
 };
 
+// The clothed body of data/motion/body_mesh.json (tools/blender/puppetxr_body_mesh.py) without head, its
+// forearms running on into the hand mesh, bound to the body skeleton at the reference height; joints
+// are SIM_BodyJoint, the hand joints' poses in XR_EXT_hand_tracking's axes
+#define SIM_BODY_MESH_MAX_VERTICES 16000
+#define SIM_BODY_MESH_MAX_INDICES  96000
+#define SIM_BODY_MESH_INFLUENCES   4
+
+enum class SIM_BodyMaterial : u8
+{
+    Skin = 0,
+    Shirt,
+    Trousers,
+    Shoes,
+    Count,
+};
+
+struct SIM_BodyMesh
+{
+    Pose bind_poses[SIM_BODY_JOINT_COUNT]; // stage space of a body of the reference height standing at the origin
+    Vec3 positions[SIM_BODY_MESH_MAX_VERTICES];
+    Vec3 normals[SIM_BODY_MESH_MAX_VERTICES];
+    u8   joints[SIM_BODY_MESH_MAX_VERTICES][SIM_BODY_MESH_INFLUENCES];
+    f32  weights[SIM_BODY_MESH_MAX_VERTICES][SIM_BODY_MESH_INFLUENCES]; // summing to 1
+    u8   materials[SIM_BODY_MESH_MAX_VERTICES];                        // SIM_BodyMaterial
+    u32  vertices_count;
+    u16  indices[SIM_BODY_MESH_MAX_INDICES]; // counter-clockwise seen from outside: the body, then each hand
+    u32  indices_count;
+    u32  body_indices_count;                 // the hands' triangles follow, so a depth sensor's hand removal can leave them out
+    Pose wrists[2];                          // where the hand mesh joins each forearm, left first, in XR_EXT_hand_tracking's axes
+};
+
 #define SIM_MODEL_MAX_PARTS    64
 #define SIM_MODEL_MAX_VERTICES 8192
 #define SIM_MODEL_MAX_INDICES  32768
@@ -954,7 +985,7 @@ struct SIM_Config
     b8               auto_touch;       // keys pressing a click, trigger or stick also touch it
     b8               passthrough_default_active; // XR_META_passthrough_preferences: the user prefers to start in passthrough
     b8               keyboard_tracking;          // the user's setting; off, XR_META_dynamic_object_tracker fails to initialize
-    b8               passthrough_hands;          // tracked hands drawn into passthrough, where a headset's cameras show the real ones
+    b8               body_visible;               // the user's body, hands and controllers in passthrough, camera images and environment depth (body.visible)
     SIM_Prop         props[SIM_MAX_PROPS]; // spawned at start; config "props", env PUPPETXR_PROPS
     u32              props_count;
     SIM_ModelSource  models[SIM_MAX_MODELS]; // config "models"
@@ -1196,6 +1227,9 @@ i64               sim_get_skeleton_change_period (const SIM_Sim* sim);
 void              sim_set_skeleton_change_period (SIM_Sim* sim, i64 period_ns); // 0 or less is never
 void              sim_body_skeleton          (const SIM_Sim* sim, SIM_BodySkeleton& out_skeleton);
 void              sim_body_joints            (const SIM_Sim* sim, const SIM_Sample& sample, SIM_BodyJoints& out_joints, b8 fingers = true); // without fingers the hands are open, XR_META_body_tracking_fidelity's low
+void              sim_body_hand_joints       (const SIM_BodyJoints& body, SIM_Device hand, SIM_HandJoints& out_joints); // the body's hand in XR_EXT_hand_tracking's axes, for the hand mesh
+const SIM_BodyMesh* sim_get_body_mesh        (SIM_Sim* sim); // null unless body.visible; loads at the first call
+void              sim_skin_body_mesh         (const SIM_BodyMesh& mesh, const SIM_BodyJoints& joints, const SIM_HandJoints (&hands)[2], f32 height, Vec3* out_positions, Vec3* out_normals); // posed by the body of that height and its hands (left first), in stage space; outputs hold vertices_count
 b8                sim_body_joint_scalable    (SIM_BodyJoint joint); // not the root, the twists, nor the hand joints past the wrist
 SIM_Limb          sim_body_joint_limb        (SIM_BodyJoint joint); // Count for the torso and head
 const char*       sim_body_joint_name        (SIM_BodyJoint joint); // the extension's name without prefix and suffix, "left_arm_upper"; stable, used by recordings

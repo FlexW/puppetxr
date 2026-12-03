@@ -3037,7 +3037,8 @@ static W_Model* plate_shape (OXR_Runtime* rt)
 }
 
 // Every prop as environment depth and raycasts see it at `time`, in room space; returns the count
-static u32 prop_instances (OXR_Runtime* rt, i64 time, W_Instance (&out)[SIM_MAX_PROPS])
+// out holds SIM_MAX_PROPS
+static u32 prop_instances (OXR_Runtime* rt, i64 time, W_Instance* out)
 {
     refresh_prop_models(rt);
     const SIM_Prop* props = nullptr;
@@ -3885,6 +3886,9 @@ b8 oxr_release_runtime ()
     rt->render_model_assets.release();
     w_destroy_model(rt->keyboard_shape);
     w_destroy_model(rt->plate_shape);
+    os_memory_release(rt->body_controllers[0]);
+    os_memory_release(rt->body_controllers[1]);
+    os_memory_release(rt->body_geometry);
     os_mutex_destroy(rt->mutex);
     os_memory_release(rt);
     g_runtime = nullptr;
@@ -6980,34 +6984,158 @@ static XrResult place_curved_layer (const OXR_Session* sess, XrSpace space_handl
 #define OXR_PASSTHROUGH_NEAR 0.05f
 #define OXR_PASSTHROUGH_FAR  1000.0f
 
-// Tracked hands in passthrough (config passthrough_hands): what a headset's cameras would show of
-// the user's own hands, behind everything the app draws, as the real ones are
-static void set_passthrough_hands (OXR_Session* sess, const SIM_Sample& sample)
+//
+// The user's body (config body.visible, docs/body-tracking.md, Visible body)
+//
+// What a headset's cameras see of the user: the clothed body, the hands and the controllers they
+// hold, in passthrough, the passthrough camera images and environment depth, behind everything the
+// app draws, as the real ones are. Nothing of it is made or skinned unless body.visible is set.
+
+// The body, then the controllers in the hands, then the hands
+#define OXR_BODY_VERTICES (SIM_BODY_MESH_MAX_VERTICES + 2 * SIM_MODEL_MAX_VERTICES)
+#define OXR_BODY_INDICES  (SIM_BODY_MESH_MAX_INDICES + 2 * SIM_MODEL_MAX_INDICES)
+
+struct OXR_BodyGeometry
 {
-    OXR_Runtime*       rt  = runtime();
-    SIM_Sim*           sim = rt->sim;
-    // NOLINTNEXTLINE(misc-use-anonymous-namespace): too large for the stack, used under the runtime lock only
-    static Vec3        positions[2][SIM_HAND_MESH_MAX_VERTICES];
-    // NOLINTNEXTLINE(misc-use-anonymous-namespace): as positions
-    static Vec3        normals[2][SIM_HAND_MESH_MAX_VERTICES];
-    COMP_Hand          hands[2] = {};
-    u32                count    = 0;
-    for (u32 i = 0; i < 2 && sim_get_config(sim).passthrough_hands; i++)
+    Vec3 positions[OXR_BODY_VERTICES];
+    Vec3 normals[OXR_BODY_VERTICES];
+    u8   materials[OXR_BODY_VERTICES]; // SIM_BodyMaterial, then COMP_BODY_MATERIALS + a controller's part
+    u32  indices[OXR_BODY_INDICES];
+    Vec3 palette[SIM_MODEL_MAX_PARTS]; // the controller's parts' colours
+    f32  raster[(usize)OXR_BODY_VERTICES * W_RASTER_SCRATCH]; // w_raster_depth's work
+};
+
+namespace
+{
+
+// One skinning of the body, pointing into OXR_Runtime::body_geometry
+struct OXR_SkinnedBody
+{
+    COMP_BodyMesh mesh;               // body, controllers, then hands
+    u32           body_indices_count; // without the hands, for hand removal
+    u32           palette_count;
+};
+
+} // namespace
+
+// The render model of the controller a hand holds, loaded again when the simulated controller changes
+static const SIM_RenderModel* body_controller (OXR_Runtime* rt, u32 hand)
+{
+    const SIM_Controller kind = sim_get_controller(rt->sim);
+    if (!rt->body_controllers[hand])
     {
-        const SIM_Device       hand   = i == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand;
-        const SIM_DeviceState& device = sample.devices[(u32)hand];
-        if (sim_get_hand_source(sim, hand) != SIM_HandSource::Hand || !device.active)
-        {
-            continue;
-        }
-        SIM_HandJoints joints = {};
-        sim_hand_joints(sim, hand, device.pose, SIM_HandMotion::Unobstructed, joints);
-        const SIM_HandMesh& mesh = sim_get_hand_mesh(sim, hand);
-        sim_skin_hand_mesh(mesh, joints, positions[count], normals[count]);
-        hands[count] = { .positions = positions[count], .normals = normals[count], .vertices_count = mesh.vertices_count, .indices = mesh.indices, .indices_count = mesh.indices_count };
-        count++;
+        rt->body_controllers[hand] = (SIM_RenderModel*)os_memory_alloc(sizeof(SIM_RenderModel));
+        rt->body_controller_kinds[hand] = SIM_Controller::Count;
     }
-    comp_set_hands(sess->compositor, hands, count, rt->room_from_stage);
+    if (rt->body_controller_kinds[hand] != kind)
+    {
+        sim_controller_model(kind, hand == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand, *rt->body_controllers[hand]);
+        rt->body_controller_kinds[hand] = kind;
+    }
+    return rt->body_controllers[hand];
+}
+
+// The controller a hand holds into the geometry at the grip, each part moved as its inputs move it
+static void add_controller (OXR_Runtime* rt, u32 hand, const Pose& grip, OXR_BodyGeometry& g, u32& inout_vertices, u32& inout_indices, u32& inout_palette)
+{
+    const SIM_Device       device = hand == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand;
+    const SIM_RenderModel& model  = *body_controller(rt, hand);
+    if (inout_vertices + model.vertices_count > OXR_BODY_VERTICES || inout_indices + model.indices_count > OXR_BODY_INDICES)
+    {
+        return;
+    }
+    for (u32 p = 0; p < model.parts_count && p < SIM_MODEL_MAX_PARTS && COMP_BODY_MATERIALS + p < 256; p++)
+    {
+        const SIM_ModelPart& part = model.parts[p];
+        Pose                 pose = grip;
+        for (u32 n = 0; part.name[0] && n < model.nodes_count; n++)
+        {
+            pose = cstr_equal(model.nodes[n].name, part.name) ? zm::pose_mul(grip, sim_controller_node_pose(rt->sim, device, model.nodes[n])) : pose;
+        }
+        for (u32 v = part.vertices_first; v < part.vertices_first + part.vertices_count; v++)
+        {
+            g.positions[inout_vertices + v] = zm::transform_point(pose, model.positions[v]);
+            g.normals[inout_vertices + v]   = zm::rotate(pose.orientation, model.normals[v]);
+            g.materials[inout_vertices + v] = (u8)(COMP_BODY_MATERIALS + p);
+        }
+        for (u32 i = part.indices_first; i < part.indices_first + part.indices_count; i++)
+        {
+            g.indices[inout_indices++] = inout_vertices + model.indices[i];
+        }
+        g.palette[p]  = { part.color.x, part.color.y, part.color.z };
+        inout_palette = zm::max(inout_palette, p + 1);
+    }
+    inout_vertices += model.vertices_count;
+}
+
+// The body as the sample has it, in stage space: a hand holding a controller wraps it, its thumb on
+// what it touches; any other hand is the body's, so it ends the arm wherever the arm is
+static void skin_body (OXR_Runtime* rt, const SIM_Sample& sample, OXR_SkinnedBody& out)
+{
+    PROF_ZONE("body skin");
+    out                      = {};
+    SIM_Sim*            sim  = rt->sim;
+    const SIM_BodyMesh* mesh = sim_get_body_mesh(sim);
+    if (!mesh || mesh->vertices_count == 0)
+    {
+        return;
+    }
+    if (!rt->body_geometry)
+    {
+        rt->body_geometry = (OXR_BodyGeometry*)os_memory_alloc(sizeof(OXR_BodyGeometry));
+    }
+    OXR_BodyGeometry& g      = *rt->body_geometry;
+    SIM_BodyJoints    joints = {};
+    sim_body_joints(sim, sample, joints);
+    SIM_HandJoints hands[2]   = {};
+    b8             holding[2] = {};
+    for (u32 side = 0; side < 2; side++)
+    {
+        const SIM_Device       hand  = side == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand;
+        const SIM_DeviceState& state = sample.devices[(u32)hand];
+        holding[side]                = sim_get_hand_source(sim, hand) == SIM_HandSource::Controller && state.active;
+        if (holding[side])
+        {
+            sim_hand_joints(sim, hand, state.pose, SIM_HandMotion::ConformingToController, hands[side]);
+        }
+        else
+        {
+            sim_body_hand_joints(joints, hand, hands[side]);
+        }
+    }
+    sim_skin_body_mesh(*mesh, joints, hands, sim_get_body(sim).height, g.positions, g.normals);
+    memory_copy(g.materials, mesh->materials, mesh->vertices_count);
+    u32 vertices = mesh->vertices_count;
+    u32 indices  = 0;
+    for (u32 i = 0; i < mesh->body_indices_count; i++)
+    {
+        g.indices[indices++] = mesh->indices[i];
+    }
+    for (u32 side = 0; side < 2; side++)
+    {
+        if (holding[side])
+        {
+            add_controller(rt, side, sample.devices[side == 0 ? (u32)SIM_Device::LeftHand : (u32)SIM_Device::RightHand].pose, g, vertices, indices, out.palette_count);
+        }
+    }
+    out.body_indices_count = indices;
+    for (u32 i = mesh->body_indices_count; i < mesh->indices_count; i++)
+    {
+        g.indices[indices++] = mesh->indices[i];
+    }
+    out.mesh = { .positions = g.positions, .normals = g.normals, .materials = g.materials, .vertices_count = vertices, .indices = g.indices, .indices_count = indices };
+}
+
+static void set_passthrough_body (const OXR_Session* sess, const SIM_Sample& sample)
+{
+    OXR_Runtime* rt = runtime();
+    if (!sim_get_config(rt->sim).body_visible)
+    {
+        return;
+    }
+    OXR_SkinnedBody body = {};
+    skin_body(rt, sample, body);
+    comp_set_body(sess->compositor, body.mesh, rt->body_geometry ? rt->body_geometry->palette : nullptr, body.palette_count, rt->room_from_stage);
 }
 
 static void render_cameras (const OXR_Session* sess, OXR_SessionHandle session, XrTime display_time, const SIM_Sample& sample);
@@ -7571,7 +7699,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
         models[i]                  = model ? COMP_PropModel{ model->model, model->serial } : COMP_PropModel{};
     }
     comp_set_props(sess->compositor, props, models, props_count, shown_time, rt->room_from_stage);
-    set_passthrough_hands(sess, sample);
+    set_passthrough_body(sess, sample);
     {
         PROF_ZONE("compose");
         comp_compose(sess->compositor, layers, layers_count, (COMP_ViewMode)rt->mirror_view);
@@ -11603,6 +11731,14 @@ static void render_depth (const OXR_Session* sess, OXR_SessionHandle session, Xr
 
         W_Instance   instances[SIM_MAX_PROPS];
         const u32    instances_count = prop_instances(rt, capture, instances);
+        // The user's body at the capture, as the props
+        OXR_SkinnedBody body = {};
+        if (sim_get_config(rt->sim).body_visible)
+        {
+            SIM_Sample content = {};
+            sim_sample(rt->sim, capture, content);
+            skin_body(rt, content, body);
+        }
         OXR_DepthJob job             = { .world = rt->world, .instances = instances, .instances_count = instances_count, .width = swapchain->width, .height = swapchain->height };
         for (u32 v = 0; v < OXR_VIEW_COUNT; v++)
         {
@@ -11611,6 +11747,14 @@ static void render_depth (const OXR_Session* sess, OXR_SessionHandle session, Xr
             job.out[v]   = swapchain->depth[v].data;
         }
         trace_depth(job);
+        // XR_META_environment_depth hand removal takes the hands out from the wrist; the forearms and
+        // what the hands hold stay, as on a Quest 3
+        const u32 drawn = provider.hand_removal ? body.body_indices_count : body.mesh.indices_count;
+        for (u32 v = 0; v < OXR_VIEW_COUNT && drawn; v++)
+        {
+            PROF_ZONE("body depth");
+            w_raster_depth(body.mesh.positions, body.mesh.vertices_count, body.mesh.indices, drawn, image.views[v], image.fovs[v], OXR_DEPTH_NEAR, swapchain->width, swapchain->height, rt->body_geometry->raster, swapchain->depth[v].data);
+        }
         const u16* views[OXR_VIEW_COUNT];
         for (u32 v = 0; v < OXR_VIEW_COUNT; v++)
         {

@@ -2433,19 +2433,120 @@ TEST(Sim, keyboard_tracking_setting_from_json_and_environment)
     EXPECT_FALSE(config.keyboard_tracking);
 }
 
-// Off by default, so passthrough looks as before unless a test or user asks for the hands
-TEST(Sim, passthrough_hands_setting_from_json_and_environment)
+// Off by default, so passthrough and depth look as before and nothing is skinned unless asked for.
+// The flag belongs to the config file, not to the body state puppetxrctl body set and saved bodies carry
+TEST(Sim, body_visible_from_json_and_environment)
 {
     SIM_Config config = {};
     sim_default_config(config);
-    EXPECT_FALSE(config.passthrough_hands);
-    ASSERT_TRUE(sim_parse_config(config, R"({ "passthrough_hands": true })"));
-    EXPECT_TRUE(config.passthrough_hands);
+    EXPECT_FALSE(config.body_visible);
+    ASSERT_TRUE(sim_parse_config(config, R"({ "body": { "visible": true, "height": 1.6 } })"));
+    EXPECT_TRUE(config.body_visible);
+    EXPECT_FLOAT_EQ(config.body.height, 1.6f) << "the rest of the body still applies";
     sim_default_config(config);
-    os_set_env("PUPPETXR_PASSTHROUGH_HANDS", "1");
+    os_set_env("PUPPETXR_BODY_VISIBLE", "1");
     sim_apply_env(config);
-    os_unset_env("PUPPETXR_PASSTHROUGH_HANDS");
-    EXPECT_TRUE(config.passthrough_hands);
+    os_unset_env("PUPPETXR_BODY_VISIBLE");
+    EXPECT_TRUE(config.body_visible);
+
+    JsonParser* parser = json_parse_from_string(R"({ "visible": true })");
+    ASSERT_NE(parser, nullptr);
+    SIM_BodyState state = config.body;
+    EXPECT_FALSE(sim_body_apply_json(json_get_root(parser), state)) << "not a key of the body state";
+    json_release(parser);
+}
+
+TEST(Sim, the_body_mesh_is_made_only_for_a_visible_body)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    SIM_Sim* hidden = sim_create(config);
+    EXPECT_EQ(sim_get_body_mesh(hidden), nullptr);
+    sim_destroy(hidden);
+
+    config.body_visible = true;
+    SIM_Sim* sim = sim_create(config);
+    defer { sim_destroy(sim); };
+    const SIM_BodyMesh* mesh = sim_get_body_mesh(sim);
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_GT(mesh->vertices_count, 1000u);
+    EXPECT_EQ(mesh->indices_count % 3, 0u);
+    u32 materials[(u32)SIM_BodyMaterial::Count] = {};
+    for (u32 v = 0; v < mesh->vertices_count; v++)
+    {
+        materials[mesh->materials[v]]++;
+    }
+    for (u32 m = 0; m < (u32)SIM_BodyMaterial::Count; m++)
+    {
+        EXPECT_GT(materials[m], 50u) << "material " << m;
+    }
+}
+
+// Posed as bound, at the reference height, the body is the mesh as modelled; at another height
+// it scales with the skeleton
+TEST(Sim, the_body_mesh_skinned_in_its_bind_pose_is_the_mesh)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    config.body_visible = true;
+    SIM_Sim* sim = sim_create(config);
+    defer { sim_destroy(sim); };
+    const SIM_BodyMesh* mesh = sim_get_body_mesh(sim);
+    ASSERT_NE(mesh, nullptr);
+    SIM_BodyJoints joints   = {};
+    SIM_HandJoints hands[2] = {};
+    for (u32 j = 0; j < SIM_BODY_JOINT_COUNT; j++)
+    {
+        joints.poses[j] = mesh->bind_poses[j];
+    }
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        hands[0].poses[j] = mesh->bind_poses[(u32)SIM_BodyJoint::LeftHandPalm + j];
+        hands[1].poses[j] = mesh->bind_poses[(u32)SIM_BodyJoint::RightHandPalm + j];
+    }
+    Array<Vec3> positions = {};
+    Array<Vec3> normals   = {};
+    defer
+    {
+        positions.release();
+        normals.release();
+    };
+    positions.resize(mesh->vertices_count);
+    normals.resize(mesh->vertices_count);
+    sim_skin_body_mesh(*mesh, joints, hands, 1.75f, positions.data, normals.data);
+    f32 top = 0.0f;
+    for (u32 v = 0; v < mesh->vertices_count; v++)
+    {
+        ASSERT_LT(zm::length(positions.data[v] - mesh->positions[v]), 1e-4f) << v;
+        ASSERT_GT(zm::dot(normals.data[v], mesh->normals[v]), 0.999f) << v;
+        top = zm::max(top, positions.data[v].y);
+    }
+    EXPECT_GT(top, 1.38f) << "up to the collar";
+    EXPECT_LT(top, 1.45f) << "no head: the eyes would sit in it";
+}
+
+// The hand mesh takes XR_EXT_hand_tracking's axes; the body's hand joints are the tracked hand's
+// in body tracking's axes
+TEST(Sim, the_bodys_hand_is_the_tracked_hand)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    SIM_Sim* sim = sim_create(config);
+    defer { sim_destroy(sim); };
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    SIM_Sample sample = {};
+    sim_sample(sim, sim_predicted_display_time(sim), sample);
+    SIM_BodyJoints body = {};
+    sim_body_joints(sim, sample, body);
+    SIM_HandJoints from_body = {};
+    sim_body_hand_joints(body, SIM_Device::RightHand, from_body);
+    SIM_HandJoints tracked = {};
+    sim_hand_joints(sim, SIM_Device::RightHand, sample.devices[(u32)SIM_Device::RightHand].pose, SIM_HandMotion::Unobstructed, tracked);
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        EXPECT_LT(zm::length(from_body.poses[j].position - tracked.poses[j].position), 1e-4f) << j;
+        EXPECT_GT(zm::abs(zm::dot(from_body.poses[j].orientation, tracked.poses[j].orientation)), 0.9999f) << j;
+    }
 }
 
 // Meta's OVRPlugin refuses runtimes not named like Meta's, so apps built on it need another name
@@ -6297,4 +6398,98 @@ TEST(SimGesture, built_in_gestures_look_like_their_recordings)
             EXPECT_GT(sim_reported_input(sim, r.hand, SIM_Input::SqueezeValue).value.x, 0.7f) << "the grab still grasps";
         }
     }
+}
+
+// A hand holding a controller puts its thumb on what it touches: the pad of the thumb on the top of
+// the button, the stick or the thumb rest, pressed in when clicked
+TEST(Sim, the_thumb_of_a_held_controller_goes_to_what_it_touches)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    SIM_Sim* sim = sim_create(config);
+    defer { sim_destroy(sim); };
+    SIM_RenderModel* model = (SIM_RenderModel*)os_memory_alloc(sizeof(SIM_RenderModel));
+    defer { os_memory_release(model); };
+    sim_controller_model(sim_get_controller(sim), SIM_Device::RightHand, *model);
+    const auto nearest = [&] (const char* node, Vec3 p) {
+        f32 best = zm::F32_MAX;
+        for (u32 part = 0; part < model->parts_count; part++)
+        {
+            for (u32 v = 0; cstr_equal(model->parts[part].name, node) && v < model->parts[part].vertices_count; v++)
+            {
+                best = zm::min(best, zm::length(model->positions[model->parts[part].vertices_first + v] - p));
+            }
+        }
+        return best;
+    };
+    // The top of a node's cap along the face's normal, against the primary button's travel
+    Vec3 normal = {};
+    for (u32 n = 0; n < model->nodes_count; n++)
+    {
+        normal = cstr_equal(model->nodes[n].name, "primary") ? -zm::normalize(model->nodes[n].travel) : normal;
+    }
+    const auto cap = [&] (const char* node) {
+        f32 top = -zm::F32_MAX;
+        for (u32 part = 0; part < model->parts_count; part++)
+        {
+            for (u32 v = 0; cstr_equal(model->parts[part].name, node) && v < model->parts[part].vertices_count; v++)
+            {
+                top = zm::max(top, zm::dot(model->positions[model->parts[part].vertices_first + v], normal));
+            }
+        }
+        Vec3 sum   = {};
+        u32  count = 0;
+        for (u32 part = 0; part < model->parts_count; part++)
+        {
+            for (u32 v = 0; cstr_equal(model->parts[part].name, node) && v < model->parts[part].vertices_count; v++)
+            {
+                const Vec3 p = model->positions[model->parts[part].vertices_first + v];
+                if (zm::dot(p, normal) > top - 0.001f)
+                {
+                    sum = sum + p;
+                    count++;
+                }
+            }
+        }
+        return sum * (1.0f / (f32)count);
+    };
+    const f32 radius = 0.0f;
+    UNUSED(radius);
+    const struct
+    {
+        SIM_Input   input;
+        const char* node;
+    } cases[] = {
+        { SIM_Input::ATouch, "primary" },
+        { SIM_Input::BTouch, "secondary" },
+        { SIM_Input::ThumbstickTouch, "thumbstick" },
+        { SIM_Input::SystemClick, "menu" },
+    };
+    for (const auto& c : cases)
+    {
+        sim_set_input(sim, SIM_Device::RightHand, c.input, { 1.0f, 0.0f });
+        SIM_HandJoints joints = {};
+        sim_hand_joints(sim, SIM_Device::RightHand, zm::POSE_IDENTITY, SIM_HandMotion::ConformingToController, joints);
+        const Vec3 tip      = joints.poses[(u32)SIM_HandJoint::ThumbTip].position;
+        const f32  distance = nearest(c.node, tip);
+        const Vec3 top      = cap(c.node);
+        const f32  above    = zm::dot(tip - top, normal);
+        const f32  aside    = zm::length((tip - top) - normal * above);
+        EXPECT_NEAR(above, joints.radii[(u32)SIM_HandJoint::ThumbTip] + 0.0015f, 0.0025f) << c.node << ": the pad on the cap";
+        EXPECT_LT(aside, 0.006f) << c.node << ": over the cap's centre";
+        SCOPED_TRACE(testing::Message() << c.node << " tip " << tip.x << " " << tip.y << " " << tip.z << " nearest " << distance);
+        EXPECT_LT(distance, joints.radii[(u32)SIM_HandJoint::ThumbTip] + 0.004f) << c.node << " tip " << tip.x << " " << tip.y << " " << tip.z << " nearest " << distance;
+        sim_set_input(sim, SIM_Device::RightHand, c.input, { 0.0f, 0.0f });
+    }
+    // Touching nothing, the thumb keeps the held pose
+    SIM_Config plain_config = {};
+    sim_default_config(plain_config);
+    SIM_Sim* plain = sim_create(plain_config);
+    defer { sim_destroy(plain); };
+    SIM_HandJoints untouched = {};
+    SIM_HandJoints held      = {};
+    sim_hand_joints(sim, SIM_Device::RightHand, zm::POSE_IDENTITY, SIM_HandMotion::ConformingToController, untouched);
+    sim_hand_joints(plain, SIM_Device::RightHand, zm::POSE_IDENTITY, SIM_HandMotion::ConformingToController, held);
+    const Vec3 tip = untouched.poses[(u32)SIM_HandJoint::ThumbTip].position;
+    EXPECT_LT(zm::length(tip - held.poses[(u32)SIM_HandJoint::ThumbTip].position), 1e-6f);
 }

@@ -121,6 +121,41 @@ in it; `body_basis` turns a frame into Meta's when the joints are reported. A ro
 to the joint's parent in that hierarchy, so rotations derived from located joints and the reported
 parents pose the body back.
 
+## Visible body
+
+Config `body.visible` (`PUPPETXR_BODY_VISIBLE=1`, default off): the simulated user's body is what a
+headset's cameras see of the user, in passthrough, the passthrough camera images and environment
+depth. Off, nothing below is loaded, allocated or computed.
+
+- **Mesh**: `data/motion/body_mesh.json`, made by `tools/blender/puppetxr_body_mesh.py` from
+  `data/motion/body.blend`, the "Body - Female - Realistic" sculpt of Blender Studio's Human Base
+  Meshes 1.4.1 (CC0), scaled to the 1.75 m reference body and bound where it stands: the joints are
+  found in the sculpt (ankles and wrists where the limb is narrowest, the others at the rest
+  skeleton's proportions, centred in the limb), turned from the rest skeleton so each bone runs
+  along the sculpt's, Blender's heat weights skin it to up to four joints. Head and neck are cut at
+  the collar (the cameras never see them, and the eyes would sit in them); the forearms run on
+  through three blended rings into the hand mesh (`data/motion/hand_mesh.json`), so arm and hand
+  are one skin. Faces are a T-shirt, trousers, shoes or skin, along straight hems; shirt and
+  trousers are smoothed (Taubin) so they read as cloth. The hands' triangles come last.
+- **Skinning** (`sim_skin_body_mesh`): linear blend over the body joints of `sim_body_joints` at the
+  shown time (for depth, at the capture), the skin around each body joint scaled with the body's
+  height; the hand joints are XR_EXT_hand_tracking's, in its axes, and keep the hand's size. A hand
+  holding a controller conforms to it (`sim_hand_joints`, `ConformingToController`), any other hand
+  is the body's (`sim_body_hand_joints`), so it always ends the arm.
+- **Controllers**: a held controller is its render model (`sim_controller_model`) at the grip, each
+  part moved as the inputs move it (`sim_controller_node_pose`): pressed buttons go in, the stick
+  tilts. The thumb goes to what it touches (`aim_thumb`): the top of A/X, B/Y, the stick or
+  menu/system, the pad a radius and 1.5 mm above the cap, a click pressed in by the button's
+  travel, on the stick as it tilts, on the thumb rest beside the primary button; touching nothing it
+  keeps the held pose along the controller's side. Cyclic coordinate descent, 24 passes, the metacarpal within a 60 degree cone,
+  proximal and distal flexing up to 100 and extending 25 degrees, the distal joint kept above the
+  face. The same thumb is what `XR_EXT_hand_tracking` reports for a hand conforming to its
+  controller.
+- **Depth**: the body is drawn into each capture's views (`w_raster_depth`); hand removal leaves out
+  the hands' triangles. Raycasts do not see it (TODO.md).
+- **Cost**: the mesh (12k vertices, 23k triangles) is skinned on the CPU once per frame and once per
+  depth capture; benchmark in docs/profiling.md.
+
 ## Recording
 
 Shape, pose, arm modes and tracking flags change what apps see, so a recording carries them: a

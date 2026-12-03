@@ -234,6 +234,12 @@ b8                    w_raycast             (const W_World* world, Vec3 origin, 
 void                  w_trace_depth         (const W_World* world, const W_Instance* instances, u32 instances_count, const Pose& view, const Fov& fov, f32 near, u32 width, u32 height, u32 row_first, u32 row_count, u16* out_image);
 u16                   w_trace_depth_texel   (const W_World* world, const W_Instance* instances, u32 instances_count, const Pose& view, const Fov& fov, f32 near, u32 width, u32 height, u32 x, u32 y); // the texel w_trace_depth writes at column x, row y
 
+// Triangles of a closed mesh drawn into such an image: each texel keeps whichever is nearer, the
+// image's or the front faces' at the texel's centre, in w_trace_depth's values (0 nearer than
+// `near`). Positions are in the space the view is in; scratch holds W_RASTER_SCRATCH floats per vertex
+#define W_RASTER_SCRATCH 6
+void                  w_raster_depth        (const Vec3* positions, u32 vertices_count, const u32* indices, u32 indices_count, const Pose& view, const Fov& fov, f32 near, u32 width, u32 height, f32* scratch, u16* inout_image);
+
 // Nearest hit with the instances, in room space, within (0, max_distance]; out_index is the instance's
 b8                    w_raycast_instances   (const W_Instance* instances, u32 instances_count, Vec3 origin, Vec3 direction, f32 max_distance, W_RaycastHit& out_hit, u32& out_index);
 

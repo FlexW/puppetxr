@@ -757,8 +757,13 @@ below). The views are the capture's, located in the acquire space as it is at th
 time, so in VIEW space they lag the head as Quest 3's do; the fovs are the eyes'. Chaining
 `XrEnvironmentDepthImageTimestampMETA` (spec version 2) returns the capture time. Depth uses an
 infinite projection with y up: `nearZ` 0.1, `farZ` infinity, value `1 - near / distance`,
-texel row 0 at the bottom of the view. Hand removal is accepted and changes nothing: there are
-no simulated hands in the depth.
+texel row 0 at the bottom of the view. With `body.visible` (docs/body-tracking.md, Visible body) each capture
+also holds the user's body, hands and held controllers as they were at the capture: the skinned
+triangles are drawn into both views (`w_raster_depth`, the nearer of room and body per texel)
+before the sensor's errors. `xrSetEnvironmentDepthHandRemovalMETA` leaves the hands' triangles out,
+from the wrist (forearms and controllers stay, the room behind fills in), from the provider's next
+capture on, as measured on a Quest 3. Without `body.visible` there are no hands in depth and hand
+removal changes nothing. Environment raycasts do not see the body.
 
 ### Environment raycast
 
