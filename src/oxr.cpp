@@ -6982,9 +6982,9 @@ static XrResult place_curved_layer (const OXR_Session* sess, XrSpace space_handl
 
 // Tracked hands in passthrough (config passthrough_hands): what a headset's cameras would show of
 // the user's own hands, behind everything the app draws, as the real ones are
-static void set_passthrough_hands (OXR_Session* sess, const SIM_Sample& sample)
+static void set_passthrough_hands (const OXR_Session* sess, const SIM_Sample& sample)
 {
-    OXR_Runtime*       rt  = runtime();
+    const OXR_Runtime* rt  = runtime();
     SIM_Sim*           sim = rt->sim;
     // NOLINTNEXTLINE(misc-use-anonymous-namespace): too large for the stack, used under the runtime lock only
     static Vec3        positions[2][SIM_HAND_MESH_MAX_VERTICES];

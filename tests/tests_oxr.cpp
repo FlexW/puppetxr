@@ -10786,6 +10786,48 @@ TEST_F(OxrPassthroughHandsTest, app_content_covers_passthrough_hands)
     EXPECT_EQ(xr.xrDestroySwapchain(swapchain), XR_SUCCESS);
 }
 
+// A hand behind a prop is hidden by it, as the room and props share the hands' depth test
+TEST_F(OxrPassthroughHandsTest, props_in_front_hide_passthrough_hands)
+{
+    start();
+    look(false);
+    SIM_Prop qr = { .kind = SIM_PropKind::QrCode, .pose = { { 0.0f, 1.6f, -0.15f }, zm::QUAT_IDENTITY }, .size = 0.3f };
+    cstr_copy(qr.text, sizeof(qr.text), "https://example.com/puppetxr");
+    const u32 id = sim_add_prop(oxr_get_sim(), qr);
+    ASSERT_NE(id, 0u);
+    const XrCompositionLayerPassthroughFB composition = passthrough_layer();
+    const XrCompositionLayerBaseHeader*   layers[]    = { (const XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                             plate       = {};
+    Array<u8>                             pixels      = {};
+    defer
+    {
+        plate.release();
+        pixels.release();
+    };
+    u32 width  = 0;
+    u32 height = 0;
+    submit_and_read(layers, 1, plate, width, height);
+    hold_hand_up();
+    submit_and_read(layers, 1, pixels, width, height);
+    u32 changed = 0;
+    for (f32 y = -0.1f; y <= 0.1f; y += 0.02f)
+    {
+        for (f32 x = -0.1f; x <= 0.1f; x += 0.02f)
+        {
+            const u8* before = eye_pixel(plate, width, height, 0, x, y);
+            const u8* after  = eye_pixel(pixels, width, height, 0, x, y);
+            changed += before[0] != after[0] || before[1] != after[1] || before[2] != after[2] ? 1u : 0u;
+        }
+    }
+    EXPECT_EQ(changed, 0u) << "the hand behind the plate shows through it";
+
+    // Without the plate the same hand shows
+    ASSERT_TRUE(sim_remove_prop(oxr_get_sim(), id));
+    submit_and_read(layers, 1, pixels, width, height);
+    const u8* hand = eye_pixel(pixels, width, height, 0, 0.0f, 0.0f);
+    EXPECT_GT(hand[1], hand[0] / 2) << (int)hand[0] << " " << (int)hand[1] << " " << (int)hand[2];
+}
+
 TEST_F(OxrPassthroughTest, passthrough_layers_are_validated)
 {
     start();
@@ -12259,6 +12301,47 @@ TEST_F(OxrTracedCameraTest, camera_calls_are_traced_with_their_structs)
     ASSERT_NE(get_intrinsics, nullptr);
     EXPECT_NE(cstr_find(get_intrinsics, "cameraId=50"), nullptr) << get_intrinsics;
     EXPECT_NE(cstr_find(get_intrinsics, "sensorResolution={1280, 1280}"), nullptr) << get_intrinsics;
+    EXPECT_EQ(cx.xrReleasePassthroughCameraImageMETAX1(camera_provider, acquired), XR_SUCCESS);
+}
+
+namespace
+{
+
+struct OxrCameraHandsTest : OxrCameraTest
+{
+    void SetUp () override
+    {
+        os_set_env("PUPPETXR_PASSTHROUGH_HANDS", "1");
+        OxrCameraTest::SetUp();
+    }
+
+    void TearDown () override
+    {
+        OxrCameraTest::TearDown();
+        os_unset_env("PUPPETXR_PASSTHROUGH_HANDS");
+    }
+};
+
+} // namespace
+
+// The cameras see what passthrough shows, the tracked hands with it
+TEST_F(OxrCameraHandsTest, camera_images_show_passthrough_hands)
+{
+    start_camera();
+    SIM_Sim* sim = oxr_get_sim();
+    sim_set_device_pose(sim, SIM_Device::Head, { { 0.0f, 1.6f, 0.0f }, zm::QUAT_IDENTITY });
+    hold_hand_up();
+    XrTime    times[8] = {};
+    u32       frames   = 0;
+    const u64 image    = frames_until_image(0, times, frames);
+    ASSERT_NE(image, 0u);
+    u64 acquired = 0;
+    ASSERT_EQ(cx.xrAcquirePassthroughCameraImageMETAX1(camera_provider, &acquired), XR_SUCCESS);
+    OXR_PassthroughCameraImageDataMETAX1 data = { .type = CAMERA_IMAGE_DATA };
+    ASSERT_EQ(cx.xrGetPassthroughCameraImageDataMETAX1(camera_provider, acquired, &data), XR_SUCCESS);
+    const u8* hand = center_pixel(data);
+    EXPECT_FALSE(hand[0] > 200 && hand[2] < 60) << "the red wall, not the hand";
+    EXPECT_GT(hand[1], hand[0] / 2) << (int)hand[0] << " " << (int)hand[1] << " " << (int)hand[2];
     EXPECT_EQ(cx.xrReleasePassthroughCameraImageMETAX1(camera_provider, acquired), XR_SUCCESS);
 }
 

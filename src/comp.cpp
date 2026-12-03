@@ -91,7 +91,7 @@ struct COMP_Props
     u32              mesh_draws_count = {};
 };
 
-// The tracked hands' skinned meshes in room space, one colour per shade of their faces
+// The tracked hands' skinned meshes in room space, shaded through a ramp of one skin tone
 struct COMP_Hands
 {
     R_BufferHandle vertices[COMP_GEOMETRY_SLOTS];
