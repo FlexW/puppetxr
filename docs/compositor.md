@@ -500,6 +500,11 @@ The mirror window never paces the app (each rule came from a profile):
 3. It presents at most at the display's refresh rate (`os_window_refresh_rate`, cached in
    `window_refresh_hz` by session creation and the tick): the window server holds a presented
    drawable until its next composite, and faster presents held all three and the acquire waited.
+   `oxr_mirror_present_due` keeps a due time (`window_present_due_ns`) that advances one display
+   period per present and is reset by a frame more than a period late: an app a little faster than
+   the display, or at its rate with jitter, presents once per refresh. Gating on a whole period
+   since the last present showed an 83 fps app on a 60 Hz display at 41 frames a second
+   (`OxrMirrorPacingTest.the_mirror_presents_as_often_as_the_display_refreshes`).
 4. Showing a hidden maximized window takes milliseconds: on macOS the window gets the screen's
    visible frame without `-[NSWindow zoom:]`'s 240 ms animation, and `os_window_maximized` asks
    Cocoa. A Wayland show waits for the compositor's first configure instead (`docs/architecture.md`).

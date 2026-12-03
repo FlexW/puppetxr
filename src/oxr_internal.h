@@ -592,7 +592,8 @@ struct OXR_Session
     R_WindowTarget          window_target = {}; // what window_swapchain presents to, kept for recreating it
     UI_Context*            ui = {};
     b8                     window_resized = {};
-    u64                    window_presented_ns = {}; // the mirror's last present, which the display rate limits
+    u64                    window_presented_ns = {}; // the mirror's last present
+    u64                    window_present_due_ns = {}; // when the mirror may present next (oxr_mirror_present_due)
     u64                    wait_thread = {};         // the thread of the last xrWaitFrame
     b8                     split_logged = {};        // that frames are waited and ended on different threads
 
