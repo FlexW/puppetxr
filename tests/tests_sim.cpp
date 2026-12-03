@@ -2433,6 +2433,21 @@ TEST(Sim, keyboard_tracking_setting_from_json_and_environment)
     EXPECT_FALSE(config.keyboard_tracking);
 }
 
+// Off by default, so passthrough looks as before unless a test or user asks for the hands
+TEST(Sim, passthrough_hands_setting_from_json_and_environment)
+{
+    SIM_Config config = {};
+    sim_default_config(config);
+    EXPECT_FALSE(config.passthrough_hands);
+    ASSERT_TRUE(sim_parse_config(config, R"({ "passthrough_hands": true })"));
+    EXPECT_TRUE(config.passthrough_hands);
+    sim_default_config(config);
+    os_set_env("PUPPETXR_PASSTHROUGH_HANDS", "1");
+    sim_apply_env(config);
+    os_unset_env("PUPPETXR_PASSTHROUGH_HANDS");
+    EXPECT_TRUE(config.passthrough_hands);
+}
+
 // Meta's OVRPlugin refuses runtimes not named like Meta's, so apps built on it need another name
 TEST(Sim, accept_time_zero_from_json_and_environment)
 {
@@ -3390,6 +3405,55 @@ TEST(Sim, hand_mesh_is_skinned_to_the_open_hand)
         EXPECT_EQ(mesh.parents[(u32)SIM_HandJoint::IndexTip], (u8)SIM_HandJoint::IndexDistal);
         EXPECT_EQ(mesh.parents[(u32)SIM_HandJoint::ThumbMetacarpal], (u8)SIM_HandJoint::Wrist);
     }
+}
+
+// Joints in their bind poses leave the mesh as modelled; the whole hand moved moves every vertex
+// with it; a finger bent moves its tip but not the back of the hand
+TEST(Sim, skinning_poses_the_hand_mesh_by_its_joints)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    const SIM_HandMesh& mesh = sim_get_hand_mesh(sim, SIM_Device::RightHand);
+    static Vec3 positions[SIM_HAND_MESH_MAX_VERTICES];
+    static Vec3 normals[SIM_HAND_MESH_MAX_VERTICES];
+
+    SIM_HandJoints joints = {};
+    memory_copy(joints.poses, mesh.bind_poses, sizeof(joints.poses));
+    sim_skin_hand_mesh(mesh, joints, positions, normals);
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        ASSERT_TRUE(zm::near(positions[v], mesh.positions[v], 1e-5f)) << v;
+        ASSERT_TRUE(zm::near(normals[v], mesh.normals[v], 1e-4f)) << v;
+    }
+
+    const Pose moved = { { 0.2f, 1.1f, -0.4f }, zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.7f) };
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        joints.poses[j] = zm::pose_mul(moved, mesh.bind_poses[j]);
+    }
+    sim_skin_hand_mesh(mesh, joints, positions, normals);
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        ASSERT_TRUE(zm::near(positions[v], zm::transform_point(moved, mesh.positions[v]), 1e-5f)) << v;
+        EXPECT_NEAR(zm::length(normals[v]), 1.0f, 1e-4f) << v;
+    }
+
+    // A resting tracked hand curls its fingers: the skin of the index's last bone follows that bone,
+    // within a finger's thickness of it, where the open mesh would leave it centimetres away
+    sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Hand);
+    const SIM_HandJoints posed  = hand_joints(sim, SIM_Device::RightHand);
+    sim_skin_hand_mesh(mesh, posed, positions, normals);
+    const u32 distal  = (u32)SIM_HandJoint::IndexDistal;
+    u32       skinned = 0;
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        if (mesh.joints[v][0] == distal && mesh.weights[v][0] > 0.9f)
+        {
+            skinned++;
+            EXPECT_LT(zm::length(positions[v] - posed.poses[distal].position), 0.03f) << v;
+        }
+    }
+    EXPECT_GT(skinned, 10u);
 }
 
 TEST(Sim, hand_source_key_toggles_the_active_hand)

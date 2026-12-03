@@ -954,6 +954,7 @@ struct SIM_Config
     b8               auto_touch;       // keys pressing a click, trigger or stick also touch it
     b8               passthrough_default_active; // XR_META_passthrough_preferences: the user prefers to start in passthrough
     b8               keyboard_tracking;          // the user's setting; off, XR_META_dynamic_object_tracker fails to initialize
+    b8               passthrough_hands;          // tracked hands drawn into passthrough, where a headset's cameras show the real ones
     SIM_Prop         props[SIM_MAX_PROPS]; // spawned at start; config "props", env PUPPETXR_PROPS
     u32              props_count;
     SIM_ModelSource  models[SIM_MAX_MODELS]; // config "models"
@@ -1154,6 +1155,7 @@ b8                sim_hand_has_input         (SIM_HandSource source, SIM_Control
 b8                sim_hand_in_view           (const SIM_Sim* sim, const SIM_Sample& sample, SIM_Device hand); // within the hand tracking cone of the sampled head
 void              sim_hand_joints            (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM_HandMotion motion, SIM_HandJoints& out_joints); // stage space, fingers from the hand's current inputs
 const SIM_HandMesh& sim_get_hand_mesh        (SIM_Sim* sim, SIM_Device hand); // the geometry loads at the first call
+void              sim_skin_hand_mesh         (const SIM_HandMesh& mesh, const SIM_HandJoints& joints, Vec3* out_positions, Vec3* out_normals); // the mesh posed by the joints, in their space; outputs hold vertices_count
 Pose              sim_get_detached_pose      (const SIM_Sim* sim, SIM_Device hand); // grip pose of the controller a tracked hand put down where it switched to hand tracking
 void              sim_set_detached_pose      (SIM_Sim* sim, SIM_Device hand, const Pose& pose);
 Pose              sim_detached_hand_pose     (const SIM_Sim* sim, SIM_Device hand, SIM_HandPose kind); // no hand holds it: pinch and poke are its aim pose

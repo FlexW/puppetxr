@@ -158,6 +158,20 @@ struct COMP_PropModel
 // the model of props[i], null for all but meshes; a mesh without one is not shown
 void             comp_set_props    (COMP_Compositor* comp, const SIM_Prop* props, const COMP_PropModel* models, u32 count, i64 time, const Pose& room_from_stage);
 
+// A tracked hand passthrough shows (config passthrough_hands), its skinned mesh in stage space
+struct COMP_Hand
+{
+    const Vec3* positions;
+    const Vec3* normals;
+    u32         vertices_count;
+    const i16*  indices;
+    u32         indices_count;
+};
+
+// The hands passthrough layers show with the room, in its depth order, where a headset's cameras
+// show the real ones; they stay until the next call, which every composed frame should make
+void             comp_set_hands    (COMP_Compositor* comp, const COMP_Hand* hands, u32 count, const Pose& room_from_stage);
+
 // Clears the target to black and composites the layers in order for the selected eye(s): Left
 // and Right fill the target with that eye, Both puts eye i into horizontal slot i. Source images
 // must be in R_ImageLayout::ColorAttachment and are left there.
