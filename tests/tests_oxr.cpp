@@ -17390,7 +17390,6 @@ TEST_F(OxrEyeGazeTest, locating_the_gaze_fills_the_sample_time)
     EXPECT_EQ(gone.time, 0) << "no valid gaze, no sample time";
 }
 
-
 //
 // Body tracking: XR_FB_body_tracking, XR_META_body_tracking_full_body
 //
