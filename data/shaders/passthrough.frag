@@ -77,17 +77,18 @@ R_FRAGMENT_MAIN_BEGIN
     vec4  color = vec4(r_sample(albedo, R_VAR(v_uv)).rgb, 1.0);
     float luma  = dot(srgb_encode(color.rgb), vec3(0.299, 0.587, 0.114));
     vec2  index = vec2((floor(clamp(luma, 0.0, 1.0) * 255.0) + 0.5) / 256.0, 0.5);
+    uint  map   = push.flags & COMP_PASSTHROUGH_COLOR_MAP_MASK;
 
-    if (push.color_map == 1)
+    if (map == 1u)
     {
         vec4 mapped = r_sample(color_map, index);
         color       = vec4(srgb_decode(mapped.rgb), mapped.a);
     }
-    else if (push.color_map == 2)
+    else if (map == 2u)
     {
         color = vec4(srgb_decode(r_splat3(r_sample(color_map, index).r)), 1.0);
     }
-    else if (push.color_map == 3)
+    else if (map == 3u)
     {
         vec3 lab = linear_to_lab(color.rgb);
         lab.x    = clamp((lab.x - 50.0) * push.adjust.z + 50.0, 0.0, 100.0);
@@ -96,20 +97,30 @@ R_FRAGMENT_MAIN_BEGIN
         color.rgb = lab_to_linear(lab);
     }
     // Spec: map 4 is (1 - w) * C + w * lut[C], map 5 (1 - w) * source[C] + w * target[C], in sRGB
-    else if (push.color_map == 4 || push.color_map == 5)
+    else if (map == 4u || map == 5u)
     {
         vec4 srgb   = vec4(srgb_encode(color.rgb), 1.0);
         vec4 first  = sample_lut(srgb.rgb, 0);
-        vec4 mapped = push.color_map == 4 ? mix(srgb, first, push.lut_weight) : mix(first, sample_lut(srgb.rgb, 1), push.lut_weight);
+        vec4 mapped = map == 4u ? mix(srgb, first, push.lut_weight) : mix(first, sample_lut(srgb.rgb, 1), push.lut_weight);
         color       = vec4(srgb_decode(mapped.rgb), mapped.a);
     }
 
     // Edges of the imagery, drawn on top of the mapped colors
-    float edge = smoothstep(0.02, 0.08, length(vec2(dFdx(luma), dFdy(luma)))) * push.edge_color.a;
-    color.rgb  = mix(color.rgb, srgb_decode(push.edge_color.rgb), edge);
+    uint  packed     = push.edge_color;
+    vec4  edge_color = vec4(float(packed & 255u), float((packed >> 8u) & 255u), float((packed >> 16u) & 255u), float(packed >> 24u)) / 255.0;
+    float edge       = smoothstep(0.02, 0.08, length(vec2(dFdx(luma), dFdy(luma)))) * edge_color.a;
+    color.rgb        = mix(color.rgb, srgb_decode(edge_color.rgb), edge);
 
-    float alpha = push.source_alpha != 0 ? clamp(color.a * push.adjust.x, 0.0, 1.0) : 1.0;
+    color.a = (push.flags & COMP_PASSTHROUGH_SOURCE_ALPHA) != 0u ? color.a * push.adjust.x : 1.0;
+    // XR_KHR_composition_layer_color_scale_bias: as on Quest, the layer's scale and bias tint the
+    // styled imagery; spec 12.5 has them act on the unpremultiplied color
+    if ((push.flags & COMP_PASSTHROUGH_COLOR_TRANSFORM) != 0u)
+    {
+        color = color * max(push.color_scale, r_splat4(0.0)) + push.color_bias;
+    }
+    color.rgb   = clamp(color.rgb, 0.0, 1.0);
+    float alpha = clamp(color.a, 0.0, 1.0);
     // The depth pass writes nothing over the premultiplied blend, so both passes share a pipeline
     // and find each surface at the same depth
-    R_COLOR     = vec4(color.rgb * alpha, alpha) * (push.depth_pass != 0 ? 0.0 : 1.0);
+    R_COLOR     = vec4(color.rgb * alpha, alpha) * ((push.flags & COMP_PASSTHROUGH_DEPTH_PASS) != 0u ? 0.0 : 1.0);
 R_FRAGMENT_MAIN_END

@@ -229,11 +229,13 @@ TEST(RenderBlockTest, push_blocks_have_the_std140_layout)
     EXPECT_EQ(offsetof(COMP_Push, depth_layer), 124u);
     EXPECT_EQ(sizeof(COMP_Push), 128u);
 
-    EXPECT_EQ(offsetof(COMP_PassthroughPush, edge_color), 64u);
-    EXPECT_EQ(offsetof(COMP_PassthroughPush, adjust), 80u);
-    EXPECT_EQ(offsetof(COMP_PassthroughPush, color_map), 96u);
-    EXPECT_EQ(offsetof(COMP_PassthroughPush, source_alpha), 100u);
-    EXPECT_EQ(offsetof(COMP_PassthroughPush, depth_pass), 112u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, adjust), 64u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, color_scale), 80u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, color_bias), 96u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, edge_color), 112u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, flags), 116u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, lut_resolution), 120u);
+    EXPECT_EQ(offsetof(COMP_PassthroughPush, lut_weight), 124u);
     EXPECT_EQ(sizeof(COMP_PassthroughPush), 128u) << "the push constant space every Vulkan device has";
 
     EXPECT_EQ(sizeof(COMP_DepthPush), 64u);
@@ -959,7 +961,7 @@ TEST_P(RenderDepthTest, passthrough_color_luts_interpolate_trilinearly)
     {
         const R_ImageHandle  textures[2] = { albedo, lut };
         COMP_PassthroughPush push        = identity_push();
-        push.color_map                   = c.color_map;
+        push.flags                       = (u32)c.color_map;
         push.lut_resolution              = (i32)(n | n << 8);
         push.lut_weight                  = c.weight;
         const R_CmdBufferHandle cmd = r_begin_immediate(device);
@@ -1162,7 +1164,7 @@ TEST_P(RenderDepthTest, clear_depth_inside_a_pass)
     r_cmd_push_constants(device, cmd, pipeline, &push, sizeof(push));
     r_cmd_draw(device, cmd, 6, 0);
     r_cmd_clear_depth(device, cmd, { 0, 0, 8, 8 }, 1.0f);
-    push.color_map = 2; // mono to mono through an all-black map
+    push.flags = 2; // mono to mono through an all-black map
     r_cmd_push_constants(device, cmd, pipeline, &push, sizeof(push));
     r_cmd_draw(device, cmd, 6, 6);
     r_cmd_end_render_pass(device, cmd);

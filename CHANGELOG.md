@@ -13,6 +13,7 @@ config start with **Breaking:**.
 - **Breaking:** pointing a tracked hand (`puppetxrctl point`, `point_hand` with a null ray) hits (u, v) at 1 m, as its ray now crosses the eye's at one point only; `point ... at <m>` and `point_hand_at` (API version 4) give the distance. Controllers still hit at any distance.
 - **Breaking:** recording format 7 holds how tracked hands aim; format 1 to 6 recordings still read and replay with the old aim.
 - `hands.aim` in the config: `quest3`, `grip` or a model of its own, so other headsets' hand aim can be set.
+- Fixed: `XR_KHR_composition_layer_color_scale_bias` on a passthrough layer was ignored, so passthrough tinted through Unity's `OVRPassthroughLayer` colour scale and offset showed untinted; the scale and bias now tint the styled passthrough, as on Quest.
 
 ## 0.2.0 - 2026-11-26
 

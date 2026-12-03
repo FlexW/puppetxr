@@ -10304,6 +10304,69 @@ TEST_F(OxrPassthroughTest, styles)
     EXPECT_EQ(pt.xrPassthroughLayerSetStyleFB(XR_NULL_HANDLE, &style), XR_ERROR_HANDLE_INVALID);
 }
 
+namespace
+{
+
+struct OxrPassthroughColorScaleBiasTest : OxrPassthroughTest
+{
+    OxrPassthroughColorScaleBiasTest ()
+    {
+        extensions[extensions_count++] = XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME;
+    }
+};
+
+} // namespace
+
+// Regression: the compositor read the layer's scale and bias but the passthrough draw ignored them,
+// so passthrough tinted through Unity's OVRPassthroughLayer colour scale and offset stayed untinted.
+// On Quest the scale and bias tint the styled passthrough
+TEST_F(OxrPassthroughColorScaleBiasTest, scale_and_bias_tint_the_styled_passthrough)
+{
+    start();
+    XrCompositionLayerColorScaleBiasKHR tint        = { .type = XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR, .colorScale = { 0.5f, 1.0f, 1.0f, 1.0f }, .colorBias = { 0.0f, 0.0f, 0.5f, 0.0f } };
+    XrCompositionLayerPassthroughFB     composition = passthrough_layer();
+    const XrCompositionLayerBaseHeader* layers[1]   = { (XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                           pixels      = {};
+    defer { pixels.release(); };
+    look(false);
+
+    EXPECT_RGB(center(layers, 1, pixels), 255, 0, 0);
+    composition.next = &tint;
+    EXPECT_RGB(center(layers, 1, pixels), 188, 0, 188); // half the red, half a blue added, in linear
+
+    // The tint multiplies the color map's result
+    XrPassthroughColorMapMonoToMonoFB mono = { .type = XR_TYPE_PASSTHROUGH_COLOR_MAP_MONO_TO_MONO_FB };
+    memset(mono.textureColorMap, 128, sizeof(mono.textureColorMap));
+    XrPassthroughStyleFB style = { .type = XR_TYPE_PASSTHROUGH_STYLE_FB, .next = &mono, .textureOpacityFactor = 1.0f };
+    ASSERT_EQ(pt.xrPassthroughLayerSetStyleFB(layer, &style), XR_SUCCESS);
+    tint = { .type = XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR, .colorScale = { 1.0f, 0.0f, 0.0f, 1.0f }, .colorBias = { 0.0f, 0.0f, 0.0f, 0.0f } };
+    EXPECT_RGB(center(layers, 1, pixels), 128, 0, 0);
+
+    // With source alpha the scaled alpha dims the layer like the opacity does
+    style = { .type = XR_TYPE_PASSTHROUGH_STYLE_FB, .textureOpacityFactor = 1.0f, .edgeColor = { 0, 0, 0, 0 } };
+    ASSERT_EQ(pt.xrPassthroughLayerSetStyleFB(layer, &style), XR_SUCCESS);
+    tint = { .type = XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR, .colorScale = { 1.0f, 1.0f, 1.0f, 0.5f }, .colorBias = { 0.0f, 0.0f, 0.0f, 0.0f } };
+    EXPECT_RGB(center(layers, 1, pixels), 188, 0, 0);
+
+    // The tint is the frame's, not the layer's
+    composition.next = nullptr;
+    EXPECT_RGB(center(layers, 1, pixels), 255, 0, 0);
+}
+
+// Without the extension the chained struct is ignored, as for any layer
+TEST_F(OxrPassthroughTest, color_scale_bias_needs_its_extension)
+{
+    start();
+    XrCompositionLayerColorScaleBiasKHR tint        = { .type = XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR, .colorScale = { 0.0f, 0.0f, 0.0f, 1.0f }, .colorBias = { 0.0f, 1.0f, 0.0f, 0.0f } };
+    XrCompositionLayerPassthroughFB     composition = passthrough_layer();
+    composition.next                                = &tint;
+    const XrCompositionLayerBaseHeader* layers[1]   = { (XrCompositionLayerBaseHeader*)&composition };
+    Array<u8>                           pixels      = {};
+    defer { pixels.release(); };
+    look(false);
+    EXPECT_RGB(center(layers, 1, pixels), 255, 0, 0);
+}
+
 //
 // XR_META_passthrough_color_lut
 //

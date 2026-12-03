@@ -299,6 +299,7 @@ Blending follows spec 10.6.2 with one premultiplied pipeline (`ONE`, `ONE_MINUS_
 - With `XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT` it multiplies rgb by alpha.
 - `COMP_Layer::color_transform` (`XR_KHR_composition_layer_color_scale_bias`) applies
   `color * max(scale, 0) + bias` to the unpremultiplied color, then premultiplies again.
+  Passthrough layers get it too (below).
 - `COMP_Layer::flip_y` (`XR_FB_composition_layer_image_layout`) negates the source rect height.
 - `COMP_Layer::blend_custom` (`XR_FB_composition_layer_alpha_blend`) replaces the pipeline's
   factors with the layer's `blend_factors` (source and target colour, source and target alpha,
@@ -355,8 +356,8 @@ environment blend mode):
   pose and fov at the display time, near 0.05 m, far 1000 m) and a style. `passthrough.vert`/
   `.frag` draw the mesh and the props unlit with depth testing into the target's `D32_SFLOAT`
   depth attachment, which is cleared per passthrough layer so layers never see each other.
-  Two passes of the one `passthrough_pipeline` (`draw_passthrough_geometry`): with `depth_pass`
-  set the shader outputs transparent black, which the premultiplied blend leaves as it was, so
+  Two passes of the one `passthrough_pipeline` (`draw_passthrough_geometry`): with
+  `COMP_PASSTHROUGH_DEPTH_PASS` in the push block's `flags` the shader outputs transparent black, which the premultiplied blend leaves as it was, so
   only the nearest depth is written; then the colour pass, testing `LessOrEqual`, meets only each
   pixel's nearest surface, so a dimmed layer never shows what lies behind
   (`OxrPassthroughTest.dimmed_passthrough_shows_only_the_nearest_surface`). One pipeline gives a
@@ -374,6 +375,13 @@ environment blend mode):
   trilinearly between texel centres, so the sampler's filter does not matter, and blends in
   sRGB: `(1 - w) * C + w * lut[C]`, or `(1 - w) * source[C] + w * target[C]`; source and target
   may differ in resolution. Without an atlas (out of memory) the imagery shows unmapped.
+- `XR_KHR_composition_layer_color_scale_bias` on a passthrough layer (`COMP_Layer::color_transform`,
+  how Unity's `OVRPassthroughLayer` colour scale and offset reach the runtime): `passthrough.frag`
+  applies `color * max(scale, 0) + bias` to the styled imagery, after the colour map and the
+  edges, with alpha the opacity (source alpha) or 1, as Quest tints the styled passthrough
+  (`OxrPassthroughColorScaleBiasTest.scale_and_bias_tint_the_styled_passthrough`). To fit the
+  scale and bias in 128 bytes of push constants, the edge colour is packed RGBA8 and the colour map
+  shares `flags` with the source alpha, depth pass and colour transform bits.
 - The result is premultiplied and blended like other layers, so app layers after it draw
   over the room and layers before it are hidden.
 - `ALPHA_BLEND` frames put a default-styled passthrough layer below all app layers.
