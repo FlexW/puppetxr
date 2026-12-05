@@ -417,7 +417,8 @@ the frequency hint and unextrapolated poses need `XR_EXT_hand_tracking`; microge
   `xrResume/PauseSimultaneousHandsAndControllersTrackingMETA` only validate. A controller that is
   put down disappears instead of being tracked as a detached controller.
 - Detached controllers (`XR_META_detached_controllers`): a hand switching to hand tracking leaves
-  its controller at its grip pose (`sim_get_detached_pose`, recorded per frame). While the hand is
+  its controller at its grip pose (`sim_get_detached_pose`, recorded per frame) and turns up about
+  its wrist (docs/hand-motion.md, Putting the controller down). While the hand is
   tracked, `/user/detached_controller_meta/<side>` (`OXR_TopLevel::DetachedLeft`, `Right`)
   serves the hand's controller profile (`choose_profiles`), so a profile is current on at most one
   of the two paths. Its poses come from the put down pose (`sim_detached_hand_pose`, pinch and poke

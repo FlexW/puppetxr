@@ -2837,6 +2837,37 @@ TEST(Sim, hand_source_defaults_to_controller_and_has_names)
     EXPECT_FALSE(sim_hand_source_from_name("glove", source));
 }
 
+// A controller is held with its handle raised; the hand that puts it down relaxes and turns up
+// at the wrist, in line with the forearm, and turns back when it takes the controller again
+TEST(Sim, a_hand_relaxes_when_it_puts_the_controller_down)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+
+    const SIM_Device hand  = SIM_Device::RightHand;
+    const Pose       held  = sim_get_device_pose(sim, hand);
+    SIM_HandJoints   joints = {};
+    sim_set_hand_source(sim, hand, SIM_HandSource::Hand);
+    sim_hand_joints(sim, hand, held, SIM_HandMotion::Unobstructed, joints);
+    const Vec3 wrist = joints.poses[(u32)SIM_HandJoint::Wrist].position;
+
+    const Pose relaxed = sim_get_device_pose(sim, hand);
+    EXPECT_NEAR(2.0f * zm::acos(zm::min(zm::abs(zm::dot(held.orientation, relaxed.orientation)), 1.0f)), 30.0f * zm::DEG_TO_RAD, 1e-3f);
+    const Vec3 fingers = zm::rotate(relaxed.orientation, { 0.0f, -1.0f, 0.0f });
+    EXPECT_LT(zm::abs(fingers.y), 0.1f) << "the open fingers point level, not down";
+    sim_hand_joints(sim, hand, relaxed, SIM_HandMotion::Unobstructed, joints);
+    EXPECT_LT(zm::length(joints.poses[(u32)SIM_HandJoint::Wrist].position - wrist), 1e-5f) << "it turns about the wrist";
+    EXPECT_TRUE(zm::near(sim_get_detached_pose(sim, hand), held, 1e-6f)) << "the controller stays where it was put down";
+
+    sim_reset_hands(sim);
+    EXPECT_TRUE(zm::near(sim_get_device_pose(sim, hand), relaxed, 1e-5f)) << "a reset puts a tracked hand back relaxed";
+
+    sim_set_hand_source(sim, hand, SIM_HandSource::Controller);
+    EXPECT_TRUE(zm::near(sim_get_device_pose(sim, hand), held, 1e-5f));
+    sim_set_hand_source(sim, hand, SIM_HandSource::Controller);
+    EXPECT_TRUE(zm::near(sim_get_device_pose(sim, hand), held, 1e-5f)) << "the same source again turns nothing";
+}
+
 // A tracked hand has no buttons: pinch reads trigger/value, grab squeeze/value, the menu
 // gesture menu/click, and everything else is zeroed when the source changes
 TEST(Sim, tracked_hands_keep_only_gesture_inputs)
@@ -3269,7 +3300,7 @@ TEST(Sim, tracked_hands_aim_from_the_shoulder_through_the_hand)
 
     // A hand holding its controller keeps the controller's aim
     sim_set_hand_source(sim, SIM_Device::RightHand, SIM_HandSource::Controller);
-    EXPECT_TRUE(zm::near(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim), zm::pose_mul(grip, sim_get_config(sim).aim_offset), 1e-6f));
+    EXPECT_TRUE(zm::near(sim_get_hand_pose(sim, SIM_Device::RightHand, SIM_HandPose::Aim), zm::pose_mul(sim_get_device_pose(sim, SIM_Device::RightHand), sim_get_config(sim).aim_offset), 1e-6f));
 }
 
 TEST(Sim, a_pivot_aim_set_as_a_pose_lands_on_it)
@@ -3926,8 +3957,9 @@ TEST(Sim, a_put_down_controller_stays_where_it_was)
 
     // Picking it up again puts it in the hand; putting it down again drops it there
     sim_set_hand_source(sim, SIM_Device::LeftHand, SIM_HandSource::Controller);
+    const Pose picked = sim_get_device_pose(sim, SIM_Device::LeftHand);
     sim_set_hand_source(sim, SIM_Device::LeftHand, SIM_HandSource::Hand);
-    EXPECT_TRUE(zm::near(sim_get_detached_pose(sim, SIM_Device::LeftHand), moved, 1e-6f));
+    EXPECT_TRUE(zm::near(sim_get_detached_pose(sim, SIM_Device::LeftHand), picked, 1e-6f));
 
     const Pose table = { { 0.5f, 0.8f, -0.5f }, zm::QUAT_IDENTITY };
     sim_set_detached_pose(sim, SIM_Device::LeftHand, table);

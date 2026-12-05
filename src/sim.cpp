@@ -1926,6 +1926,24 @@ static void zero_missing_inputs (SIM_Sim* sim)
     }
 }
 
+// A controller is held with its handle raised so its aim is level; an open hand at that grip
+// points its fingers down and bends at the wrist. The hand that puts the controller down turns
+// up about its wrist, in line with the forearm, and back when it takes the controller again
+#define SIM_HAND_RELAX (30.0f * zm::DEG_TO_RAD)
+
+static void relax_hand (SIM_Sim* sim, SIM_Device hand, f32 direction)
+{
+    SIM_DeviceData& device = sim->devices[(u32)hand];
+    SIM_HandJoints  joints = {};
+    sim_hand_joints(sim, hand, device.pose, SIM_HandMotion::Unobstructed, joints);
+    const Vec3 wrist = joints.poses[(u32)SIM_HandJoint::Wrist].position;
+    const Quat turned = zm::normalize(device.pose.orientation * zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, direction * SIM_HAND_RELAX));
+    const Pose next   = { wrist + zm::rotate(turned, zm::rotate(zm::conjugate(device.pose.orientation), device.pose.position - wrist)), turned };
+    const Pose delta  = zm::pose_mul(next, zm::pose_inverse(device.pose));
+    device.previous_pose = zm::pose_mul(delta, device.previous_pose);
+    device.pose          = next;
+}
+
 static const SIM_Profile& current_profile (const SIM_Sim* sim)
 {
     return sim->config.profiles[sim->profile];
@@ -6625,6 +6643,11 @@ void sim_set_hand_source (SIM_Sim* sim, SIM_Device hand, SIM_HandSource source)
     if (device.source == SIM_HandSource::Controller && source == SIM_HandSource::Hand)
     {
         device.detached_pose = device.pose;
+        relax_hand(sim, hand, 1.0f);
+    }
+    else if (device.source == SIM_HandSource::Hand && source == SIM_HandSource::Controller)
+    {
+        relax_hand(sim, hand, -1.0f);
     }
     device.source = source;
     zero_missing_inputs(sim);
@@ -9294,6 +9317,10 @@ void sim_reset_hands (SIM_Sim* sim)
         SIM_DeviceData& hand = sim->devices[(u32)hand_device(h)];
         hand.pose          = zm::pose_mul(head, sim->hand_offsets[h]);
         hand.previous_pose = hand.pose;
+        if (hand.source == SIM_HandSource::Hand)
+        {
+            relax_hand(sim, hand_device(h), 1.0f);
+        }
     }
 }
 

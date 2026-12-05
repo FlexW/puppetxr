@@ -397,3 +397,12 @@ that takes the shape and keeps it (`sim_gesture_from_shape`), loads it and write
 A hand conforming to its controller puts its thumb on the control it touches (`aim_thumb` in
 `src/sim.cpp`; targets from the controller's render model, docs/body-tracking.md, Visible body):
 `Sim.the_thumb_of_a_held_controller_goes_to_what_it_touches`.
+
+## Putting the controller down
+
+A controller is held with its handle raised (the default hand pose, 60° about X, keeps its aim
+level); an open hand at that grip points its fingers down and bends at the wrist. A hand that
+switches to hand tracking turns 30° up about its wrist (`relax_hand` in `src/sim.cpp`), in line
+with its forearm, and turns back when it takes its controller again; `sim_reset_hands` puts a
+tracked hand back relaxed. The put down controller keeps the held grip. The turn is a change of
+the hand's pose, so recordings replay it as recorded: `Sim.a_hand_relaxes_when_it_puts_the_controller_down`.
