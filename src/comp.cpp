@@ -91,6 +91,18 @@ struct COMP_Props
     u32              mesh_draws_count = {};
 };
 
+// The body passthrough shows (comp_set_body): rebuilt every frame into that frame's slot, shaded
+// through a ramp of shades per material, a row each, made again when the colours change
+struct COMP_Body
+{
+    R_BufferHandle vertices[COMP_GEOMETRY_SLOTS];
+    R_BufferHandle indices[COMP_GEOMETRY_SLOTS];
+    u32            slot = {};
+    u32            indices_count = {};
+    R_ImageHandle  shades;
+    u64            shades_hash = {};
+};
+
 // Where one projected geometry landed in this frame's geometry buffers
 struct COMP_GeometryDraw
 {
@@ -184,6 +196,7 @@ struct COMP_Compositor
     u32                 layer_first_draw[COMP_MAX_LAYERS] = {};
     u32                 layer_draws[COMP_MAX_LAYERS] = {};
     COMP_Props          props;
+    COMP_Body           body;
     R_RenderPassHandle  resolve_pass;     // XR_FB_composition_layer_depth_test, made with the first depth-tested layer
     R_PipelineHandle    resolve_pipeline;
     R_ImageHandle       resolved;         // projection depth in the compositor's convention, one array layer per layer slot
@@ -584,6 +597,18 @@ static void draw_passthrough_geometry (const COMP_Compositor* comp, R_CmdBufferH
         r_cmd_bind_index_buffer(device, cmd, props.indices[props.slot], 0, false);
         r_cmd_draw_indexed(device, cmd, props.indices_count, 0, 0);
     }
+    // Opaque, the colour pass alone keeps the body's nearest surface: it covers what lies behind
+    // whatever order it draws in, which saves a pass over the body's pixels. Dimmed, it needs the
+    // depth pass like the room, or the room would show through it
+    if (comp->body.indices_count && !(depth_pass && push.adjust[0] >= 1.0f))
+    {
+        const COMP_Body&    body        = comp->body;
+        const R_ImageHandle textures[2] = { body.shades, color_map };
+        r_cmd_bind_textures(device, cmd, pipeline, textures, 2, R_Filter::Linear);
+        r_cmd_bind_vertex_buffer(device, cmd, body.vertices[body.slot], 0);
+        r_cmd_bind_index_buffer(device, cmd, body.indices[body.slot], 0, false);
+        r_cmd_draw_indexed(device, cmd, body.indices_count, 0, 0);
+    }
     Mat4 room_to_clip = {};
     memory_copy(room_to_clip.m, clip_from_room, sizeof(room_to_clip.m));
     for (u32 d = 0; d < comp->props.mesh_draws_count; d++)
@@ -607,7 +632,7 @@ static void draw_passthrough_geometry (const COMP_Compositor* comp, R_CmdBufferH
 static void draw_passthrough (const COMP_Compositor* comp, R_CmdBufferHandle cmd, const COMP_Layer& layer, u32 slot, u32 eye, const R_Rect& area)
 {
     R_Device* device = comp->device;
-    if ((!comp->room.indices_count && !comp->props.indices_count && !comp->props.mesh_draws_count) || !layer.style || !layer.eye_visible[eye])
+    if ((!comp->room.indices_count && !comp->props.indices_count && !comp->props.mesh_draws_count && !comp->body.indices_count) || !layer.style || !layer.eye_visible[eye])
     {
         return;
     }
@@ -1205,8 +1230,11 @@ void comp_destroy (COMP_Compositor* comp)
         r_destroy_buffer(comp->device, comp->geometry_indices[i]);
         r_destroy_buffer(comp->device, comp->props.vertices[i]);
         r_destroy_buffer(comp->device, comp->props.indices[i]);
+        r_destroy_buffer(comp->device, comp->body.vertices[i]);
+        r_destroy_buffer(comp->device, comp->body.indices[i]);
     }
     r_destroy_image(comp->device, comp->props.atlas);
+    r_destroy_image(comp->device, comp->body.shades);
     for (u32 m = 0; m < comp->props.meshes_count; m++)
     {
         release_mesh_model(comp->device, comp->props.meshes[m]);
@@ -1357,6 +1385,93 @@ void comp_set_props (COMP_Compositor* comp, const SIM_Prop* props, const COMP_Pr
     r_flush_buffer(device, p.vertices[p.slot], 0, (u64)vertices_count * sizeof(W_VisualVertex));
     r_flush_buffer(device, p.indices[p.slot], 0, (u64)indices_count * sizeof(u32));
     p.indices_count = indices_count;
+}
+
+// Plain colours, not anyone's skin, in a ramp of shades per material (SIM_BodyMaterial, then what
+// the body holds), darkest first, filtered linearly so the shade follows the skinned normals
+// smoothly. Wrapped diffuse light from above and slightly to one side keeps the side away from it
+// soft instead of black
+#define COMP_BODY_RAMP     64
+#define COMP_BODY_AMBIENT  0.42f
+#define COMP_BODY_WRAP     0.5f
+#define COMP_BODY_ROWS     (COMP_BODY_MATERIALS + SIM_MODEL_MAX_PARTS)
+#define COMP_BODY_VERTICES (SIM_BODY_MESH_MAX_VERTICES + 2 * SIM_MODEL_MAX_VERTICES)
+#define COMP_BODY_INDICES  (SIM_BODY_MESH_MAX_INDICES + 2 * SIM_MODEL_MAX_INDICES)
+static const Vec3 comp_body_colors[COMP_BODY_MATERIALS] = {
+    { 0.6f, 0.4f, 0.31f },      // skin
+    { 0.13f, 0.24f, 0.38f },    // shirt
+    { 0.06f, 0.065f, 0.08f },   // trousers
+    { 0.025f, 0.025f, 0.028f }, // shoes
+};
+static const Vec3 comp_body_light = { 0.3f, 0.86f, 0.41f }; // unit length
+
+static void upload_body_shades (COMP_Compositor* comp, const Vec3* palette, u32 palette_count)
+{
+    COMP_Body& b    = comp->body;
+    const u64  colours = palette_count ? hash((const u8*)palette, (usize)palette_count * sizeof(Vec3)) + 1 : 1;
+    if (b.shades && b.shades_hash == colours)
+    {
+        return;
+    }
+    // NOLINTNEXTLINE(misc-use-anonymous-namespace): too large for the stack, used under the runtime lock only
+    static u8 texels[COMP_BODY_RAMP * COMP_BODY_ROWS * 4];
+    for (u32 m = 0; m < COMP_BODY_ROWS; m++)
+    {
+        const Vec3 color = m < COMP_BODY_MATERIALS ? comp_body_colors[m] : m - COMP_BODY_MATERIALS < palette_count ? palette[m - COMP_BODY_MATERIALS] : Vec3{ 0.5f, 0.5f, 0.5f };
+        for (u32 s = 0; s < COMP_BODY_RAMP; s++)
+        {
+            const f32 shade = COMP_BODY_AMBIENT + (1.0f - COMP_BODY_AMBIENT) * (f32)s / (f32)(COMP_BODY_RAMP - 1);
+            u8*       texel = texels + ((usize)m * COMP_BODY_RAMP + s) * 4;
+            texel[0]        = srgb_byte(color.x * shade);
+            texel[1]        = srgb_byte(color.y * shade);
+            texel[2]        = srgb_byte(color.z * shade);
+            texel[3]        = 255;
+        }
+    }
+    if (b.shades)
+    {
+        r_wait_idle(comp->device);
+    }
+    b.shades      = upload_image(comp->device, COMP_BODY_RAMP, COMP_BODY_ROWS, R_Format::R8G8B8A8_SRGB, texels, b.shades);
+    b.shades_hash = colours;
+}
+
+void comp_set_body (COMP_Compositor* comp, const COMP_BodyMesh& mesh, const Vec3* palette, u32 palette_count, const Pose& room_from_stage)
+{
+    ASSERT(comp);
+    COMP_Body& b    = comp->body;
+    b.indices_count = 0;
+    if (mesh.indices_count == 0 || mesh.vertices_count > COMP_BODY_VERTICES || mesh.indices_count > COMP_BODY_INDICES)
+    {
+        return;
+    }
+    R_Device* device = comp->device;
+    upload_body_shades(comp, palette, zm::min(palette_count, (u32)SIM_MODEL_MAX_PARTS));
+    b.slot = (b.slot + 1) % COMP_GEOMETRY_SLOTS;
+    if (!b.vertices[b.slot])
+    {
+        b.vertices[b.slot] = r_create_buffer(device, { .size = (u64)COMP_BODY_VERTICES * sizeof(W_VisualVertex), .usage_flags = (u32)R_BufferUsageFlags::Vertex, .host_visible = true });
+        b.indices[b.slot]  = r_create_buffer(device, { .size = (u64)COMP_BODY_INDICES * sizeof(u32), .usage_flags = (u32)R_BufferUsageFlags::Index, .host_visible = true });
+    }
+    if (!b.shades || !b.vertices[b.slot] || !b.indices[b.slot])
+    {
+        return;
+    }
+    W_VisualVertex* vertices = (W_VisualVertex*)r_get_buffer_mapped_data(device, b.vertices[b.slot]);
+    u32*            indices  = (u32*)r_get_buffer_mapped_data(device, b.indices[b.slot]);
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        const Vec3 normal   = zm::rotate(room_from_stage.orientation, mesh.normals[v]);
+        const f32  light    = zm::clamp((zm::dot(normal, comp_body_light) + COMP_BODY_WRAP) / (1.0f + COMP_BODY_WRAP), 0.0f, 1.0f);
+        const u32  material = mesh.materials && mesh.materials[v] < COMP_BODY_ROWS ? mesh.materials[v] : 0u;
+        const f32  u        = (0.5f + light * (f32)(COMP_BODY_RAMP - 1)) / (f32)COMP_BODY_RAMP;
+        const f32  w        = ((f32)material + 0.5f) / (f32)COMP_BODY_ROWS;
+        vertices[v]         = { zm::transform_point(room_from_stage, mesh.positions[v]), { u, w } };
+    }
+    memory_copy(indices, mesh.indices, (usize)mesh.indices_count * sizeof(u32));
+    r_flush_buffer(device, b.vertices[b.slot], 0, (u64)mesh.vertices_count * sizeof(W_VisualVertex));
+    r_flush_buffer(device, b.indices[b.slot], 0, (u64)mesh.indices_count * sizeof(u32));
+    b.indices_count = mesh.indices_count;
 }
 
 void comp_compose (COMP_Compositor* comp, const COMP_Layer* layers, u32 layers_count, COMP_ViewMode mode)

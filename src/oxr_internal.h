@@ -333,6 +333,7 @@ struct OXR_Action;
 struct OXR_Future;
 struct OXR_Passthrough;
 struct OXR_PassthroughLayer;
+struct OXR_BodyGeometry;
 struct OXR_DepthProvider;
 struct OXR_DepthSwapchain;
 struct OXR_Raycaster;
@@ -1337,6 +1338,9 @@ struct OXR_Runtime
     u32                        parsed_models_count = {};
     W_Model*                   keyboard_shape = {}; // keyboards as depth and raycasts see them, made when first needed
     W_Model*                   plate_shape = {};    // QR codes: a plate 1 m square, z from -1 to 0, scaled to the code
+    OXR_BodyGeometry*          body_geometry = {};  // config body.visible: the last skinned body and hands, made when first needed
+    SIM_RenderModel*           body_controllers[2] = {}; // body.visible: the controllers the hands hold, by hand
+    SIM_Controller             body_controller_kinds[2] = {};
     u64                        recorded_models_generation = {}; // the sim's models the recording has
 
     char                       disabled_extensions[SIM_MAX_DISABLED_EXTENSIONS * SIM_MAX_EXTENSION_NAME] = {}; // oxr_set_disabled_extensions, comma separated

@@ -158,6 +158,25 @@ struct COMP_PropModel
 // the model of props[i], null for all but meshes; a mesh without one is not shown
 void             comp_set_props    (COMP_Compositor* comp, const SIM_Prop* props, const COMP_PropModel* models, u32 count, i64 time, const Pose& room_from_stage);
 
+// The user's body as a headset's cameras see it (config body.visible): the skinned body and what
+// it holds, in stage space
+struct COMP_BodyMesh
+{
+    const Vec3* positions;
+    const Vec3* normals;
+    const u8*   materials; // SIM_BodyMaterial per vertex, or COMP_BODY_MATERIALS + a palette entry
+    u32         vertices_count;
+    const u32*  indices;
+    u32         indices_count;
+};
+
+#define COMP_BODY_MATERIALS ((u32)SIM_BodyMaterial::Count)
+
+// The body passthrough layers show with the room, in its depth order, where a headset's cameras
+// show the user's; palette holds the colours past the body's materials, linear. It stays until the
+// next call, which every composed frame should make
+void             comp_set_body     (COMP_Compositor* comp, const COMP_BodyMesh& mesh, const Vec3* palette, u32 palette_count, const Pose& room_from_stage);
+
 // Clears the target to black and composites the layers in order for the selected eye(s): Left
 // and Right fill the target with that eye, Both puts eye i into horizontal slot i. Source images
 // must be in R_ImageLayout::ColorAttachment and are left there.

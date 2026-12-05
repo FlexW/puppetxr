@@ -7,6 +7,9 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- The user's body (`body.visible`, `PUPPETXR_BODY_VISIBLE=1`): a clothed body, its hands and the controllers they hold in passthrough, the passthrough camera images and environment depth, where a headset's cameras see the user, under the app's layers; `xrSetEnvironmentDepthHandRemovalMETA` takes the hands out of depth from the wrist (docs/body-tracking.md, Visible body).
+- A hand that puts its controller down and switches to hand tracking turns 30° up about its wrist, in line with the forearm, instead of keeping the controller's raised grip with its fingers pointing down; it turns back when it takes the controller again. Apps see tracked hands' joints and poses turned by that much.
+- A hand conforming to its controller (`XR_EXT_hand_joints_motion_range`) puts its thumb on the button, stick or thumb rest it touches, pressed in when clicked.
 - A logo: in the README, and as the mirror window's icon on Windows and X11.
 - Arch Linux packages in the AUR: `puppetxr`, `puppetxr-bin` and `puppetxr-git`; the README lists how to install on each platform.
 - Fixed: a tracked hand aimed like a Touch controller, so `puppetxrctl point` bent the hand back with its palm towards the person (#28). It now aims as a Quest 3 does, measured with the recorder: from about the shoulder through a point in front of the palm, the wrist adding a little (`hands.aim`, `docs/hand-motion.md`, Aim). Apps that draw a hand ray see it start and point elsewhere.

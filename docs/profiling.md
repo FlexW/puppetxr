@@ -25,6 +25,8 @@ the 20 zones of the most total time: calls, total, mean, max.
   (`oxr_xrWaitFrame`); `xrWaitFrame` takes the lock by hand and has its own.
 - Frames: `runtime lock wait`, `frame gate wait`, `frame pacing`, `sim step`, `window events`,
   `compose`, `compositor snapshot`, `mirror window`, `mirror skipped`, `ui render`.
+- The visible body (`body.visible`): `body skin` per frame and depth capture, `body depth` per
+  depth view.
 - The window thread: `window tick`, `window show`, `ui build`, and on other threads
   `window thread call wait` while a call waits for the main thread (macOS).
 - The render layer's dispatch (`src/render.cpp`), so every backend is covered at once:
@@ -64,3 +66,20 @@ parse of a big trace took most of a minute), `OxrVulkanRealWindowTest.profile_na
   milliseconds with the frame set without animation.
 - The control server reads back every frame and waits for it (`comp_snapshot`), about 10 ms a
   frame in a debug build (TODO).
+
+## Measured: the visible body
+
+`body.visible` off and on, `xrEndFrame` of a Vulkan session in fixed step with a passthrough layer
+and a running `XR_META_environment_depth` provider (the default Quest 3 sensor, 25 Hz), both
+hands holding controllers in view, the head 30 degrees down, 1680x1760 per eye, a release build,
+600 frames after 30, on an AMD Ryzen 7 5800X:
+
+| device | off: median, mean, 95 % | on: median, mean, 95 % |
+|---|---|---|
+| lavapipe (software) | 12.5, 14.2, 31.3 ms | 16.6, 18.6, 39.2 ms |
+| AMD Radeon RX 6700 XT (RADV) | 0.2, 2.8, 10.1 ms | 1.0, 4.4, 13.8 ms |
+
+On lavapipe the body adds about 2.5 ms of drawing (`compose`), `body skin` 0.5 ms per frame and
+per capture, and `body depth` 2.3 ms per depth view of a capture. An opaque passthrough layer
+draws the body in the colour pass only (`draw_passthrough_geometry`).
+

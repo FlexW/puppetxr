@@ -213,6 +213,32 @@ struct SIM_HapticEffect
 
 } // namespace
 
+namespace
+{
+
+// Where the thumb of a hand holding a controller goes, in the controller's grip space: the tops of
+// the buttons and the stick, the thumb rest beside them, and the face they are on
+enum class SIM_ThumbTarget : u8
+{
+    Primary = 0,
+    Secondary,
+    Stick,
+    Menu,
+    Rest,
+    Count,
+};
+
+struct SIM_ThumbTargets
+{
+    Vec3          points[(u32)SIM_ThumbTarget::Count];
+    f32           press[(u32)SIM_ThumbTarget::Count]; // how far a click goes in, along -normal
+    Vec3          normal;                             // out of the face
+    SIM_ModelNode stick;                              // the stick tilts the point on it
+    b8            valid;
+};
+
+} // namespace
+
 struct SIM_Sim
 {
     SIM_Config     config;
@@ -251,6 +277,9 @@ struct SIM_Sim
     u32              gesture_events_next;
     SIM_HandMesh   hand_meshes[2];
     b8             hand_meshes_loaded;
+    SIM_BodyMesh*  body_mesh;        // only with body.visible
+    SIM_ThumbTargets thumb_targets[2]; // of sim->controller, left first
+    b8             body_mesh_loaded;
     b8             gesture_seen[2][SIM_MICROGESTURES];      // a pulse was visible for a frame and ends at the next
     b8             gesture_keys[2][SIM_MICROGESTURES];      // held by a key last frame, so holding does not repeat
     SIM_Input      gesture_kind[2];                         // the thumb animates the last microgesture
@@ -1184,6 +1213,13 @@ static const Vec3 SIM_PALM_FROM_HANDLE        = { 0.0f, 0.025f, 0.015f };    // 
 static const f32  SIM_POINT_REACH             = 0.4f;
 #define SIM_HELD_GRAB                           0.7f  // a held controller keeps the fingers at least this curled
 #define SIM_HELD_PINCH                          0.35f
+#define SIM_THUMB_NONE                          0xffffffffu
+#define SIM_THUMB_ITERATIONS                    24
+#define SIM_THUMB_FLEX                          (100.0f * zm::DEG_TO_RAD) // how far the proximal and distal joints bend further, about -X
+#define SIM_THUMB_EXTEND                        (25.0f * zm::DEG_TO_RAD) // and back
+#define SIM_THUMB_CONE                          (60.0f * zm::DEG_TO_RAD) // how far the metacarpal swings from the held pose
+#define SIM_THUMB_HOVER                         0.0015f // m the thumb's pad stays above what it touches
+#define SIM_THUMB_REST_BEYOND                   0.55f // the thumb rest, beyond the primary button from the stick, in distances between the two
 
 static const char* const sim_hand_keys[(u32)SIM_HandKey::Count] = { "open", "relaxed", "pinch", "fist", "thumbs_up", "point", "poke", "grasp", "wave" };
 static const char* const sim_hand_facings[SIM_HAND_FACINGS]  = { "pinch", "poke", "thumbs_up", "point", "grasp", "palm_up", "wave", "swipe_in", "swipe_out", "two_hand_pinch" };
@@ -1623,6 +1659,145 @@ static b8 load_hand_mesh (const char* json, SIM_HandMesh (&meshes)[2])
     return true;
 }
 
+// data/motion/body_mesh.json (tools/blender/puppetxr_body_mesh.py): the clothed body without head and
+// hands, each vertex following up to four body joints, bound where "bind" puts the joints it uses;
+// little-endian arrays
+static b8 load_body_mesh (const char* json, SIM_BodyMesh& mesh)
+{
+    JsonParser* parser = json_parse_from_string(json);
+    if (!parser)
+    {
+        return false;
+    }
+    Array<u8> bytes = {};
+    defer
+    {
+        json_release(parser);
+        bytes.release();
+    };
+    const JsonValue root      = json_get_root(parser);
+    u32             count     = 0;
+    u32             triangles = 0;
+    if (!json_find_uint(root, "vertices", count) || !json_find_uint(root, "triangles", triangles) || count == 0 || count > SIM_BODY_MESH_MAX_VERTICES || triangles * 3 > SIM_BODY_MESH_MAX_INDICES)
+    {
+        return false;
+    }
+    const struct
+    {
+        const char* key;
+        void*       out;
+        usize       size;
+    } arrays[] = {
+        { "positions", mesh.positions, count * sizeof(Vec3) },
+        { "normals", mesh.normals, count * sizeof(Vec3) },
+        { "weights", mesh.weights, count * sizeof(mesh.weights[0]) },
+        { "joints", mesh.joints, count * sizeof(mesh.joints[0]) },
+        { "materials", mesh.materials, count * sizeof(mesh.materials[0]) },
+        { "indices", mesh.indices, (usize)triangles * 3 * sizeof(u16) },
+    };
+    for (const auto& array : arrays)
+    {
+        if (!read_packed(root, array.key, bytes, array.size))
+        {
+            return false;
+        }
+        memory_copy(array.out, bytes.data, bytes.length);
+    }
+    for (u32 j = 0; j < SIM_BODY_JOINT_COUNT; j++)
+    {
+        mesh.bind_poses[j] = zm::POSE_IDENTITY;
+    }
+    // [joint, [x, y, z], [x, y, z, w]] per joint a vertex follows
+    const JsonValue bind = json_find(root, "bind");
+    for (u32 i = 0; i < json_length(bind); i++)
+    {
+        const JsonValue entry = json_at(bind, i);
+        u32             joint = 0;
+        Vec3            p     = {};
+        f32             q[4]  = {};
+        if (json_length(entry) != 3 || !json_as_uint(json_at(entry, 0), joint) || joint >= SIM_BODY_JOINT_COUNT || !read_model_vec3(json_at(entry, 1), p) || json_length(json_at(entry, 2)) != 4)
+        {
+            return false;
+        }
+        for (u32 c = 0; c < 4; c++)
+        {
+            if (!json_as_float(json_at(json_at(entry, 2), c), q[c]))
+            {
+                return false;
+            }
+        }
+        mesh.bind_poses[joint] = { p, zm::normalize(Quat{ q[0], q[1], q[2], q[3] }) };
+    }
+    for (u32 v = 0; v < count; v++)
+    {
+        const Vec3 p = mesh.positions[v];
+        const Vec3 n = mesh.normals[v];
+        f32        w = 0.0f;
+        for (u32 i = 0; i < SIM_BODY_MESH_INFLUENCES; i++)
+        {
+            if (!(mesh.weights[v][i] >= 0.0f) || mesh.joints[v][i] >= SIM_BODY_JOINT_COUNT)
+            {
+                return false;
+            }
+            w += mesh.weights[v][i];
+        }
+        if (!zm::is_finite(p.x + p.y + p.z) || !zm::is_finite(n.x + n.y + n.z) || zm::length(n) < 0.5f || zm::abs(w - 1.0f) > 0.01f || mesh.materials[v] >= (u8)SIM_BodyMaterial::Count)
+        {
+            return false;
+        }
+        mesh.normals[v] = zm::normalize(n);
+    }
+    for (u32 i = 0; i < triangles * 3; i++)
+    {
+        if (mesh.indices[i] >= count)
+        {
+            return false;
+        }
+    }
+    // The hands' triangles follow the body's, the left hand's first
+    u32             body = 0;
+    const JsonValue hands = json_find(root, "hands");
+    const JsonValue wrists = json_find(root, "wrists");
+    if (!json_find_uint(root, "body_indices", body) || body > triangles * 3 || json_length(hands) != 2 || json_length(wrists) != 2)
+    {
+        return false;
+    }
+    u32 next = body;
+    for (u32 h = 0; h < 2; h++)
+    {
+        u32 first = 0;
+        u32 size  = 0;
+        if (!json_as_uint(json_at(json_at(hands, h), 0), first) || !json_as_uint(json_at(json_at(hands, h), 1), size) || first != next)
+        {
+            return false;
+        }
+        next += size;
+        const JsonValue wrist = json_at(wrists, h);
+        Vec3            p     = {};
+        f32             q[4]  = {};
+        if (!read_model_vec3(json_at(wrist, 0), p) || json_length(json_at(wrist, 1)) != 4)
+        {
+            return false;
+        }
+        for (u32 c = 0; c < 4; c++)
+        {
+            if (!json_as_float(json_at(json_at(wrist, 1), c), q[c]))
+            {
+                return false;
+            }
+        }
+        mesh.wrists[h] = { p, zm::normalize(Quat{ q[0], q[1], q[2], q[3] }) };
+    }
+    if (next != triangles * 3)
+    {
+        return false;
+    }
+    mesh.vertices_count     = count;
+    mesh.indices_count      = triangles * 3;
+    mesh.body_indices_count = body;
+    return true;
+}
+
 // The thumb swings out and back over SIM_MICROGESTURE_NS: yaw for left and right (mirrored on
 // the left hand so both swipe the same way in the world), flexion for forward, backward and tap
 static void add_microgesture (const SIM_Sim* sim, SIM_Device hand, SIM_HandShape& shape)
@@ -1749,6 +1924,24 @@ static void zero_missing_inputs (SIM_Sim* sim)
             }
         }
     }
+}
+
+// A controller is held with its handle raised so its aim is level; an open hand at that grip
+// points its fingers down and bends at the wrist. The hand that puts the controller down turns
+// up about its wrist, in line with the forearm, and back when it takes the controller again
+#define SIM_HAND_RELAX (30.0f * zm::DEG_TO_RAD)
+
+static void relax_hand (SIM_Sim* sim, SIM_Device hand, f32 direction)
+{
+    SIM_DeviceData& device = sim->devices[(u32)hand];
+    SIM_HandJoints  joints = {};
+    sim_hand_joints(sim, hand, device.pose, SIM_HandMotion::Unobstructed, joints);
+    const Vec3 wrist = joints.poses[(u32)SIM_HandJoint::Wrist].position;
+    const Quat turned = zm::normalize(device.pose.orientation * zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, direction * SIM_HAND_RELAX));
+    const Pose next   = { wrist + zm::rotate(turned, zm::rotate(zm::conjugate(device.pose.orientation), device.pose.position - wrist)), turned };
+    const Pose delta  = zm::pose_mul(next, zm::pose_inverse(device.pose));
+    device.previous_pose = zm::pose_mul(delta, device.previous_pose);
+    device.pose          = next;
 }
 
 static const SIM_Profile& current_profile (const SIM_Sim* sim)
@@ -3253,6 +3446,7 @@ void sim_default_config (SIM_Config& config)
     sim_default_face(config.face);
     config.auto_touch           = true;
     config.keyboard_tracking    = true;
+    config.body_visible         = false;
     config.environment_depth    = { .width = 320, .height = 320, .noise_cell = 8 };
     sim_depth_model_preset("quest3", config.environment_depth);
     config.analog_ramp          = 0.5f;
@@ -3305,6 +3499,8 @@ void sim_default_config (SIM_Config& config)
     add_slot(config, OS_Key::J,           SIM_Slot::Stick, false, { -1.0f, 0.0f });
     add_slot(config, OS_Key::L,           SIM_Slot::Stick, false, { 1.0f, 0.0f });
 }
+
+static b8 body_apply_json (const JsonValue& root, SIM_BodyState& inout_state, b8 config);
 
 b8 sim_parse_config (SIM_Config& config, const char* json)
 {
@@ -3474,7 +3670,8 @@ b8 sim_parse_config (SIM_Config& config, const char* json)
     config.skeleton_change_period_ns = (i64)zm::min(period_ms, (u64)SIM_MAX_SKELETON_CHANGE_PERIOD_MS) * 1000000;
 
     const JsonValue body = json_find(root, "body");
-    if (json_is_valid(body) && !sim_body_apply_json(body, config.body))
+    json_find_bool(body, "visible", config.body_visible, config.body_visible);
+    if (json_is_valid(body) && !body_apply_json(body, config.body, true))
     {
         LOG_WARNING("Config: body is ignored: it names an unknown joint, limb or pose, or a value out of range (docs/body-tracking.md)");
     }
@@ -3942,6 +4139,10 @@ void sim_apply_env (SIM_Config& config)
     if (const char* value = os_env("PUPPETXR_KEYBOARD_TRACKING"); value && value[0])
     {
         config.keyboard_tracking = !cstr_equal(value, "0");
+    }
+    if (const char* value = os_env("PUPPETXR_BODY_VISIBLE"); value && value[0])
+    {
+        config.body_visible = !cstr_equal(value, "0");
     }
     if (const char* value = os_env("PUPPETXR_ENVIRONMENT_DEPTH"); value && value[0] && !sim_depth_model_preset(value, config.environment_depth))
     {
@@ -5470,6 +5671,8 @@ static void update_gestures (SIM_Sim* sim)
 // Lifecycle and frames
 //
 
+static void refresh_thumb_targets (SIM_Sim* sim);
+
 SIM_Sim* sim_create (const SIM_Config& config)
 {
     SIM_Sim* sim          = (SIM_Sim*)os_memory_alloc(sizeof(SIM_Sim));
@@ -5487,6 +5690,7 @@ SIM_Sim* sim_create (const SIM_Config& config)
     sim->controls_enabled = true;
     sim->profile          = 0;
     sim->controller       = (u32)config.controller < (u32)SIM_Controller::Count ? config.controller : SIM_Controller::MetaTouchPlus;
+    refresh_thumb_targets(sim);
 
     for (u32 i = 0; i < (u32)SIM_Device::Count; i++)
     {
@@ -5565,6 +5769,8 @@ SIM_Sim* sim_create (const SIM_Config& config)
     // milliseconds at every start, and most sessions never draw it
     hand_mesh_skeleton(sim->hand_model, sim->hand_meshes[0], true);
     hand_mesh_skeleton(sim->hand_model, sim->hand_meshes[1], false);
+    // Only a visible body pays for its mesh (docs/body-tracking.md, Visible body)
+    sim->body_mesh = config.body_visible ? (SIM_BodyMesh*)os_memory_alloc(sizeof(SIM_BodyMesh)) : nullptr;
 
     sim->tracking_drift = zm::POSE_IDENTITY;
     sim->drift_velocity = zm::is_finite(config.drift_velocity.x) && zm::is_finite(config.drift_velocity.y) && zm::is_finite(config.drift_velocity.z) ? config.drift_velocity : Vec3{};
@@ -5590,6 +5796,7 @@ void sim_destroy (SIM_Sim* sim)
     {
         os_memory_release(sim->gesture_files[i].json);
     }
+    os_memory_release(sim->body_mesh);
     os_memory_release(sim);
 }
 
@@ -6410,6 +6617,7 @@ void sim_set_controller (SIM_Sim* sim, SIM_Controller controller)
     }
     sim->controller = controller;
     zero_missing_inputs(sim);
+    refresh_thumb_targets(sim);
 }
 
 SIM_HandSource sim_get_hand_source (const SIM_Sim* sim, SIM_Device hand)
@@ -6435,6 +6643,11 @@ void sim_set_hand_source (SIM_Sim* sim, SIM_Device hand, SIM_HandSource source)
     if (device.source == SIM_HandSource::Controller && source == SIM_HandSource::Hand)
     {
         device.detached_pose = device.pose;
+        relax_hand(sim, hand, 1.0f);
+    }
+    else if (device.source == SIM_HandSource::Hand && source == SIM_HandSource::Controller)
+    {
+        relax_hand(sim, hand, -1.0f);
     }
     device.source = source;
     zero_missing_inputs(sim);
@@ -6595,6 +6808,211 @@ SIM_InputValue sim_reported_input (const SIM_Sim* sim, SIM_Device device, SIM_In
     return { .value = { value, 0.0f } };
 }
 
+// The thumb's targets on a controller, from its render model: the top of each button's and the
+// stick's parts, along the face the primary button presses into
+static void thumb_targets (SIM_Controller controller, SIM_Device hand, SIM_ThumbTargets& out)
+{
+    out                    = {};
+    SIM_RenderModel* model = (SIM_RenderModel*)os_memory_alloc(sizeof(SIM_RenderModel));
+    defer { os_memory_release(model); };
+    if (!load_device_model("controller", sim_controller_name(controller), hand == SIM_Device::LeftHand, *model))
+    {
+        return;
+    }
+    const char* const names[] = { "primary", "secondary", "thumbstick", "menu" };
+    for (u32 n = 0; n < model->nodes_count; n++)
+    {
+        if (cstr_equal(model->nodes[n].name, "primary") && zm::length(model->nodes[n].travel) > 0.0f)
+        {
+            out.normal = -zm::normalize(model->nodes[n].travel);
+        }
+        if (cstr_equal(model->nodes[n].name, "thumbstick"))
+        {
+            out.stick = model->nodes[n];
+        }
+    }
+    if (zm::length(out.normal) == 0.0f)
+    {
+        return;
+    }
+    for (u32 t = 0; t < 4; t++)
+    {
+        f32 top   = -zm::F32_MAX;
+        f32 press = 0.0f;
+        for (u32 p = 0; p < model->parts_count; p++)
+        {
+            const SIM_ModelPart& part = model->parts[p];
+            for (u32 v = 0; cstr_equal(part.name, names[t]) && v < part.vertices_count; v++)
+            {
+                top = zm::max(top, zm::dot(model->positions[part.vertices_first + v], out.normal));
+            }
+            press = cstr_equal(part.name, names[t]) ? zm::max(press, zm::length(part.press)) : press;
+        }
+        if (top == -zm::F32_MAX)
+        {
+            return;
+        }
+        // The centre of the cap: the vertices within a millimetre of the top
+        Vec3 sum   = {};
+        u32  count = 0;
+        for (u32 p = 0; p < model->parts_count; p++)
+        {
+            const SIM_ModelPart& part = model->parts[p];
+            for (u32 v = 0; cstr_equal(part.name, names[t]) && v < part.vertices_count; v++)
+            {
+                const Vec3 position = model->positions[part.vertices_first + v];
+                if (zm::dot(position, out.normal) > top - 0.001f)
+                {
+                    sum = sum + position;
+                    count++;
+                }
+            }
+        }
+        out.points[t] = sum * (1.0f / (f32)count);
+        out.press[t]  = press;
+    }
+    // The thumb rest lies on the face beside the primary button, on the side away from the stick
+    const Vec3 primary = out.points[(u32)SIM_ThumbTarget::Primary];
+    Vec3       rest    = primary + (primary - out.points[(u32)SIM_ThumbTarget::Stick]) * SIM_THUMB_REST_BEYOND;
+    rest               = rest - out.normal * zm::dot(rest - primary, out.normal);
+    out.points[(u32)SIM_ThumbTarget::Rest] = rest;
+    out.valid                              = true;
+}
+
+static void refresh_thumb_targets (SIM_Sim* sim)
+{
+    thumb_targets(sim->controller, SIM_Device::LeftHand, sim->thumb_targets[0]);
+    thumb_targets(sim->controller, SIM_Device::RightHand, sim->thumb_targets[1]);
+}
+
+// Turns the joints from `first` on about `pivot`, in the wrist's frame
+static void turn_chain (Pose (&joints)[SIM_HAND_JOINT_COUNT], u32 first, Vec3 pivot, Quat turn)
+{
+    for (u32 j = first; j <= (u32)SIM_HandJoint::ThumbTip; j++)
+    {
+        joints[j].position    = pivot + zm::rotate(turn, joints[j].position - pivot);
+        joints[j].orientation = zm::normalize(turn * joints[j].orientation);
+    }
+}
+
+// The thumb of a hand holding a controller on what it touches: hovering on a touched button or the
+// stick, pressed into a clicked one, on the stick as it tilts, on the thumb rest it touches. Cyclic
+// coordinate descent in the wrist's frame: the metacarpal turns freely within a cone, the proximal
+// and distal joints bend about their own X (flexing about -X), as a thumb's do
+static void aim_thumb (const SIM_Sim* sim, SIM_Device hand, Pose (&joints)[SIM_HAND_JOINT_COUNT])
+{
+    const b8                left    = hand == SIM_Device::LeftHand;
+    const SIM_ThumbTargets& targets = sim->thumb_targets[left ? 0 : 1];
+    if (!targets.valid)
+    {
+        return;
+    }
+    const auto on    = [&] (SIM_Input input) { return sim_hand_has_input(SIM_HandSource::Controller, sim->controller, hand, input) && sim->devices[(u32)hand].inputs[(u32)input].value.x > 0.5f; };
+    const auto value = [&] (SIM_Input input) { return sim_hand_has_input(SIM_HandSource::Controller, sim->controller, hand, input) ? sim->devices[(u32)hand].inputs[(u32)input].value : Vec2{}; };
+    // The first that holds the thumb wins: a click before a touch, the stick before the buttons
+    const struct
+    {
+        SIM_ThumbTarget target;
+        SIM_Input       click;
+        SIM_Input       touch;
+    } surfaces[] = {
+        { SIM_ThumbTarget::Stick, SIM_Input::ThumbstickClick, SIM_Input::ThumbstickTouch },
+        { SIM_ThumbTarget::Primary, left ? SIM_Input::XClick : SIM_Input::AClick, left ? SIM_Input::XTouch : SIM_Input::ATouch },
+        { SIM_ThumbTarget::Secondary, left ? SIM_Input::YClick : SIM_Input::BClick, left ? SIM_Input::YTouch : SIM_Input::BTouch },
+        { SIM_ThumbTarget::Menu, left ? SIM_Input::MenuClick : SIM_Input::SystemClick, SIM_NO_INPUT },
+        { SIM_ThumbTarget::Rest, SIM_NO_INPUT, SIM_Input::ThumbrestTouch },
+    };
+    const Vec2 stick   = value(SIM_Input::Thumbstick);
+    u32        chosen  = SIM_THUMB_NONE;
+    b8         pressed = false;
+    for (u32 i = 0; i < ARRAY_SIZE(surfaces) && chosen == SIM_THUMB_NONE; i++)
+    {
+        const b8 click = surfaces[i].click != SIM_NO_INPUT && on(surfaces[i].click);
+        const b8 touch = surfaces[i].touch != SIM_NO_INPUT && on(surfaces[i].touch);
+        const b8 moved = surfaces[i].target == SIM_ThumbTarget::Stick && zm::length(stick) > 0.05f;
+        if (click || touch || moved)
+        {
+            chosen  = (u32)surfaces[i].target;
+            pressed = click;
+        }
+    }
+    // Touching nothing, the thumb keeps the held pose, along the controller's side
+    if (chosen == SIM_THUMB_NONE)
+    {
+        return;
+    }
+    const f32 radius = sim->hand_model.radii[(u32)SIM_HandJoint::ThumbTip];
+    Vec3      point  = targets.points[chosen];
+    if (chosen == (u32)SIM_ThumbTarget::Stick)
+    {
+        point = zm::transform_point(sim_model_node_pose(targets.stick, stick, pressed ? 1.0f : 0.0f), point);
+    }
+    // The pad of the thumb, not its tip joint, meets the surface: the tip sits a radius above it, and
+    // a little more, so the skin does not cut into the caps' rounded edges
+    point = point + targets.normal * (radius + SIM_THUMB_HOVER - (pressed ? targets.press[chosen] : 0.0f));
+    const Pose wrist   = wrist_in_grip(sim->hand_model, left);
+    const Pose unwrist = zm::pose_inverse(wrist);
+    const Vec3 target  = zm::transform_point(unwrist, point);
+    const Vec3 face    = zm::rotate(unwrist.orientation, targets.normal);
+    const Vec3 surface = zm::transform_point(unwrist, targets.points[(u32)SIM_ThumbTarget::Primary] - targets.normal * targets.press[(u32)SIM_ThumbTarget::Primary]);
+    const u32  tip    = (u32)SIM_HandJoint::ThumbTip;
+    f32        bent[2] = {};
+    f32        swung   = 0.0f;
+    for (u32 iteration = 0; iteration < SIM_THUMB_ITERATIONS; iteration++)
+    {
+        // The thumb lies on the face, it does not reach through the controller: the distal joint, the
+        // one over the face, is lifted above it by turning the proximal joint first
+        {
+            const u32  j         = (u32)SIM_HandJoint::ThumbDistal;
+            const f32  clearance = sim->hand_model.radii[j] + SIM_THUMB_HOVER;
+            const f32  below     = clearance - zm::dot(joints[j].position - surface, face);
+            const Vec3 bone      = joints[j].position - joints[j - 1].position;
+            const Vec3 axis      = zm::cross(bone, face);
+            if (below > 0.0f && zm::length(axis) > 1e-7f)
+            {
+                const f32 lift = zm::asin(zm::clamp(below / zm::length(bone), 0.0f, 1.0f));
+                turn_chain(joints, j - 1, joints[j - 1].position, zm::quat_from_axis_angle(zm::normalize(axis), lift));
+            }
+        }
+        for (u32 j = (u32)SIM_HandJoint::ThumbDistal; j >= (u32)SIM_HandJoint::ThumbMetacarpal; j--)
+        {
+            const Vec3 pivot = joints[j].position;
+            const Vec3 from  = joints[tip].position - pivot;
+            const Vec3 to    = target - pivot;
+            if (zm::length(from) < 1e-5f || zm::length(to) < 1e-5f)
+            {
+                continue;
+            }
+            if (j == (u32)SIM_HandJoint::ThumbMetacarpal)
+            {
+                // Half the turn each pass, in all at most SIM_THUMB_CONE from where the pose put it
+                const Vec3 axis  = zm::cross(from, to);
+                const f32  sine  = zm::length(axis);
+                const f32  angle = zm::atan2(sine, zm::dot(from, to)) * 0.5f;
+                const f32  step  = zm::min(angle, SIM_THUMB_CONE - swung);
+                if (sine > 1e-7f && step > 0.0f)
+                {
+                    swung += step;
+                    turn_chain(joints, j, pivot, zm::quat_from_axis_angle(axis * (1.0f / sine), step));
+                }
+                continue;
+            }
+            const Vec3 axis  = zm::rotate(joints[j].orientation, { 1.0f, 0.0f, 0.0f });
+            const Vec3 a     = from - axis * zm::dot(from, axis);
+            const Vec3 b     = to - axis * zm::dot(to, axis);
+            if (zm::length(a) < 1e-5f || zm::length(b) < 1e-5f)
+            {
+                continue;
+            }
+            const f32 angle   = zm::atan2(zm::dot(zm::cross(a, b), axis), zm::dot(a, b));
+            f32&      total   = bent[j - (u32)SIM_HandJoint::ThumbProximal];
+            const f32 limited = zm::clamp(total + angle, -SIM_THUMB_FLEX, SIM_THUMB_EXTEND) - total;
+            total += limited;
+            turn_chain(joints, j, pivot, zm::quat_from_axis_angle(axis, limited));
+        }
+    }
+}
+
 void sim_hand_joints (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM_HandMotion motion, SIM_HandJoints& out_joints)
 {
     ASSERT(sim);
@@ -6618,6 +7036,10 @@ void sim_hand_joints (const SIM_Sim* sim, SIM_Device hand, const Pose& grip, SIM
     add_microgesture(sim, hand, shape);
     Pose local[SIM_HAND_JOINT_COUNT];
     hand_local(sim->hand_model, shape, left, local);
+    if (motion == SIM_HandMotion::ConformingToController && device.source == SIM_HandSource::Controller)
+    {
+        aim_thumb(sim, hand, local);
+    }
     const Pose wrist = zm::pose_mul(grip, wrist_in_grip(sim->hand_model, left));
     for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
     {
@@ -6644,6 +7066,125 @@ const SIM_HandMesh& sim_get_hand_mesh (SIM_Sim* sim, SIM_Device hand)
         sim->hand_meshes_loaded = true;
     }
     return sim->hand_meshes[hand == SIM_Device::LeftHand ? 0 : 1];
+}
+
+void sim_skin_hand_mesh (const SIM_HandMesh& mesh, const SIM_HandJoints& joints, Vec3* out_positions, Vec3* out_normals)
+{
+    ASSERT(out_positions && out_normals);
+    Pose skin[SIM_HAND_JOINT_COUNT];
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        skin[j] = zm::pose_mul(joints.poses[j], zm::pose_inverse(mesh.bind_poses[j]));
+    }
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        Vec3 position = {};
+        Vec3 normal   = {};
+        for (u32 i = 0; i < SIM_HAND_MESH_INFLUENCES; i++)
+        {
+            const Pose& pose = skin[mesh.joints[v][i]];
+            const f32   w    = mesh.weights[v][i];
+            position         = position + zm::transform_point(pose, mesh.positions[v]) * w;
+            normal           = normal + zm::transform_vector(pose, mesh.normals[v]) * w;
+        }
+        out_positions[v] = position;
+        out_normals[v]   = zm::normalize(normal);
+    }
+}
+
+void sim_body_hand_joints (const SIM_BodyJoints& body, SIM_Device hand, SIM_HandJoints& out_joints)
+{
+    ASSERT_MSG(is_hand(hand), "device %u is not a hand", (u32)hand);
+    const b8   left  = hand == SIM_Device::LeftHand;
+    const u32  first = (u32)(left ? SIM_BodyJoint::LeftHandPalm : SIM_BodyJoint::RightHandPalm);
+    const Quat back  = zm::inverse(body_hand_basis(left));
+    out_joints       = {};
+    for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+    {
+        const Pose& pose      = body.poses[first + j];
+        out_joints.poses[j]   = { pose.position, zm::normalize(pose.orientation * back) };
+    }
+}
+
+const SIM_BodyMesh* sim_get_body_mesh (SIM_Sim* sim)
+{
+    ASSERT(sim);
+    if (!sim->body_mesh)
+    {
+        return nullptr;
+    }
+    if (!sim->body_mesh_loaded)
+    {
+        const char* json = nullptr;
+        for (u32 i = 0; i < sim_embedded_motion_count; i++)
+        {
+            json = sim_embedded_motion[i].name && cstr_equal(sim_embedded_motion[i].name, "body_mesh") ? sim_embedded_motion[i].json : json;
+        }
+        if (!json || !load_body_mesh(json, *sim->body_mesh))
+        {
+            FAIL_MSG("data/motion/body_mesh.json is missing from the build or invalid");
+            *sim->body_mesh = {};
+        }
+        // The hands are the hand mesh's, joined at the wrists: bound as it is, there
+        for (u32 h = 0; h < 2; h++)
+        {
+            const SIM_HandMesh& hand  = sim_get_hand_mesh(sim, h == 0 ? SIM_Device::LeftHand : SIM_Device::RightHand);
+            const u32           first = (u32)(h == 0 ? SIM_BodyJoint::LeftHandPalm : SIM_BodyJoint::RightHandPalm);
+            for (u32 j = 0; j < SIM_HAND_JOINT_COUNT; j++)
+            {
+                sim->body_mesh->bind_poses[first + j] = zm::pose_mul(sim->body_mesh->wrists[h], hand.bind_poses[j]);
+            }
+        }
+        sim->body_mesh_loaded = true;
+    }
+    return sim->body_mesh;
+}
+
+void sim_skin_body_mesh (const SIM_BodyMesh& mesh, const SIM_BodyJoints& joints, const SIM_HandJoints (&hands)[2], f32 height, Vec3* out_positions, Vec3* out_normals)
+{
+    ASSERT(out_positions && out_normals);
+    // A body of another height scales its skeleton and the skin around each joint with it; the
+    // hands keep the simulated hand's size. Per joint, from the bind pose to where it is, as a
+    // rotation's columns and a translation: a vertex is skinned with sums of products only
+    const f32 body_scale = height > 0.0f ? height / SIM_BODY_REFERENCE_HEIGHT : 1.0f;
+    Vec3      columns[SIM_BODY_JOINT_COUNT][3];
+    Vec3      offsets[SIM_BODY_JOINT_COUNT];
+    f32       scale[SIM_BODY_JOINT_COUNT];
+    for (u32 j = 0; j < SIM_BODY_JOINT_COUNT; j++)
+    {
+        u32        first  = 0;
+        const b8   hand   = body_hand_joint(j, first);
+        const Pose posed  = hand ? hands[first == (u32)SIM_BodyJoint::LeftHandPalm ? 0 : 1].poses[j - first] : joints.poses[j];
+        const Pose unbind = zm::pose_inverse(mesh.bind_poses[j]);
+        const Quat turn   = posed.orientation * unbind.orientation;
+        scale[j]          = hand ? 1.0f : body_scale;
+        columns[j][0]     = zm::rotate(turn, { 1.0f, 0.0f, 0.0f });
+        columns[j][1]     = zm::rotate(turn, { 0.0f, 1.0f, 0.0f });
+        columns[j][2]     = zm::rotate(turn, { 0.0f, 0.0f, 1.0f });
+        offsets[j]        = posed.position + zm::rotate(posed.orientation, unbind.position * scale[j]);
+    }
+    for (u32 v = 0; v < mesh.vertices_count; v++)
+    {
+        const Vec3 p        = mesh.positions[v];
+        const Vec3 n        = mesh.normals[v];
+        Vec3       position = {};
+        Vec3       normal   = {};
+        for (u32 i = 0; i < SIM_BODY_MESH_INFLUENCES; i++)
+        {
+            const f32 w = mesh.weights[v][i];
+            if (w == 0.0f)
+            {
+                continue;
+            }
+            const u32   j = mesh.joints[v][i];
+            const Vec3* c = columns[j];
+            const f32   k = scale[j] * w;
+            position      = position + (c[0] * p.x + c[1] * p.y + c[2] * p.z) * k + offsets[j] * w;
+            normal        = normal + (c[0] * n.x + c[1] * n.y + c[2] * n.z) * w;
+        }
+        out_positions[v] = position;
+        out_normals[v]   = zm::normalize(normal);
+    }
 }
 
 void sim_keyboard_model (SIM_RenderModel& out_model)
@@ -7825,7 +8366,8 @@ static b8 body_joint_json (SIM_BodyJoint joint, const JsonValue& value, SIM_Body
 
 // Applies height, pose, bones, joints and limbs in that order, so a joint edits the pose and a
 // limb mode wins over the posing a joint rotation implies
-static b8 body_from_json (const JsonValue& root, SIM_BodyState& state)
+// config: the body of the config file, which may also say whether it is visible (body.visible)
+static b8 body_from_json (const JsonValue& root, SIM_BodyState& state, b8 config)
 {
     if (!json_is_object(root))
     {
@@ -7914,7 +8456,12 @@ static b8 body_from_json (const JsonValue& root, SIM_BodyState& state)
     for (const JsonMember member : json_members(root))
     {
         char key[48] = {};
-        if (!body_key(member, key) || (!cstr_equal(key, "height") && !cstr_equal(key, "pose") && !cstr_equal(key, "bones") && !cstr_equal(key, "joints") && !cstr_equal(key, "limbs")))
+        if (!body_key(member, key))
+        {
+            return false;
+        }
+        const b8 known = cstr_equal(key, "height") || cstr_equal(key, "pose") || cstr_equal(key, "bones") || cstr_equal(key, "joints") || cstr_equal(key, "limbs") || (config && cstr_equal(key, "visible"));
+        if (!known)
         {
             return false;
         }
@@ -7922,15 +8469,20 @@ static b8 body_from_json (const JsonValue& root, SIM_BodyState& state)
     return true;
 }
 
-b8 sim_body_apply_json (const JsonValue& root, SIM_BodyState& inout_state)
+static b8 body_apply_json (const JsonValue& root, SIM_BodyState& inout_state, b8 config)
 {
     SIM_BodyState state = inout_state;
-    if (!body_from_json(root, state))
+    if (!body_from_json(root, state, config))
     {
         return false;
     }
     inout_state = state;
     return true;
+}
+
+b8 sim_body_apply_json (const JsonValue& root, SIM_BodyState& inout_state)
+{
+    return body_apply_json(root, inout_state, false);
 }
 
 namespace
@@ -8765,6 +9317,10 @@ void sim_reset_hands (SIM_Sim* sim)
         SIM_DeviceData& hand = sim->devices[(u32)hand_device(h)];
         hand.pose          = zm::pose_mul(head, sim->hand_offsets[h]);
         hand.previous_pose = hand.pose;
+        if (hand.source == SIM_HandSource::Hand)
+        {
+            relax_hand(sim, hand_device(h), 1.0f);
+        }
     }
 }
 

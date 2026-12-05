@@ -417,7 +417,8 @@ the frequency hint and unextrapolated poses need `XR_EXT_hand_tracking`; microge
   `xrResume/PauseSimultaneousHandsAndControllersTrackingMETA` only validate. A controller that is
   put down disappears instead of being tracked as a detached controller.
 - Detached controllers (`XR_META_detached_controllers`): a hand switching to hand tracking leaves
-  its controller at its grip pose (`sim_get_detached_pose`, recorded per frame). While the hand is
+  its controller at its grip pose (`sim_get_detached_pose`, recorded per frame) and turns up about
+  its wrist (docs/hand-motion.md, Putting the controller down). While the hand is
   tracked, `/user/detached_controller_meta/<side>` (`OXR_TopLevel::DetachedLeft`, `Right`)
   serves the hand's controller profile (`choose_profiles`), so a profile is current on at most one
   of the two paths. Its poses come from the put down pose (`sim_detached_hand_pose`, pinch and poke
@@ -757,8 +758,13 @@ below). The views are the capture's, located in the acquire space as it is at th
 time, so in VIEW space they lag the head as Quest 3's do; the fovs are the eyes'. Chaining
 `XrEnvironmentDepthImageTimestampMETA` (spec version 2) returns the capture time. Depth uses an
 infinite projection with y up: `nearZ` 0.1, `farZ` infinity, value `1 - near / distance`,
-texel row 0 at the bottom of the view. Hand removal is accepted and changes nothing: there are
-no simulated hands in the depth.
+texel row 0 at the bottom of the view. With `body.visible` (docs/body-tracking.md, Visible body) each capture
+also holds the user's body, hands and held controllers as they were at the capture: the skinned
+triangles are drawn into both views (`w_raster_depth`, the nearer of room and body per texel)
+before the sensor's errors. `xrSetEnvironmentDepthHandRemovalMETA` leaves the hands' triangles out,
+from the wrist (forearms and controllers stay, the room behind fills in), from the provider's next
+capture on, as measured on a Quest 3. Without `body.visible` there are no hands in depth and hand
+removal changes nothing. Environment raycasts do not see the body.
 
 ### Environment raycast
 

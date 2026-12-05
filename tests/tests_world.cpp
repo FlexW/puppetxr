@@ -2122,3 +2122,61 @@ TEST(World, compiled_in_models_are_the_source_models_and_load)
     EXPECT_FALSE(w_find_embedded_model("no_such_model", found, found_size));
     EXPECT_FALSE(w_find_embedded_model(nullptr, found, found_size));
 }
+
+// w_raster_depth draws a closed mesh's front faces into a depth image in w_trace_depth's values,
+// keeping the nearer of what is there and the triangles
+TEST(WorldDepth, raster_keeps_the_nearest_front_face)
+{
+    const u32  w = 32;
+    const u32  h = 32;
+    const Fov  fov  = { -0.7f, 0.7f, 0.7f, -0.7f };
+    const Pose view = zm::POSE_IDENTITY; // looking down -Z
+    const f32  near = 0.1f;
+    u16        image[32 * 32];
+    f32        scratch[4 * W_RASTER_SCRATCH];
+    const auto clear = [&] {
+        for (u16& t : image)
+        {
+            t = 0xffff;
+        }
+    };
+    // A square a metre ahead, counter-clockwise seen from the view
+    const Vec3 square[4]   = { { -2.0f, -2.0f, -1.0f }, { 2.0f, -2.0f, -1.0f }, { 2.0f, 2.0f, -1.0f }, { -2.0f, 2.0f, -1.0f } };
+    const u32  front[6]    = { 0, 1, 2, 0, 2, 3 };
+    const u32  back[6]     = { 0, 2, 1, 0, 3, 2 };
+    const u16  at_a_metre  = (u16)zm::round((1.0f - near / 1.0f) * 65535.0f);
+    clear();
+    w_raster_depth(square, 4, front, 6, view, fov, near, w, h, scratch, image);
+    for (u16 t : image)
+    {
+        ASSERT_EQ(t, at_a_metre);
+    }
+    clear();
+    w_raster_depth(square, 4, back, 6, view, fov, near, w, h, scratch, image);
+    for (u16 t : image)
+    {
+        ASSERT_EQ(t, 0xffffu) << "a back face is left out";
+    }
+
+    // Nearer wins whatever the order; farther leaves the nearer
+    const Vec3 half[4] = { { -0.1f, -0.1f, -0.5f }, { 0.1f, -0.1f, -0.5f }, { 0.1f, 0.1f, -0.5f }, { -0.1f, 0.1f, -0.5f } };
+    clear();
+    w_raster_depth(half, 4, front, 6, view, fov, near, w, h, scratch, image);
+    w_raster_depth(square, 4, front, 6, view, fov, near, w, h, scratch, image);
+    EXPECT_EQ(image[16 * w + 16], (u16)zm::round((1.0f - near / 0.5f) * 65535.0f));
+    EXPECT_EQ(image[0], at_a_metre);
+
+    // A floor from behind the eye to far ahead is clipped at the eye; the bottom row sees it at the
+    // distance its ray meets it, and where that is nearer than near it reads 0
+    const u32  up[6] = { 0, 1, 2, 0, 2, 3 };
+    const f32  ty    = zm::tan(fov.angle_down) + (zm::tan(fov.angle_up) - zm::tan(fov.angle_down)) * 0.5f / (f32)h;
+    for (const f32 below : { 0.3f, 0.003f })
+    {
+        const Vec3 floor[4] = { { -2.0f, -below, 1.0f }, { 2.0f, -below, 1.0f }, { 2.0f, -below, -5.0f }, { -2.0f, -below, -5.0f } };
+        clear();
+        w_raster_depth(floor, 4, up, 6, view, fov, near, w, h, scratch, image);
+        const f32 z = below / -ty;
+        const u16 expected = z < near ? 0 : (u16)zm::round((1.0f - near / z) * 65535.0f);
+        EXPECT_NEAR(image[w / 2], expected, 2) << "a floor " << below << " m below";
+    }
+}
