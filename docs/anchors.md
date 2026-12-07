@@ -118,7 +118,7 @@ it was shared with (`docs/world.md`).
 | `xrShareSpacesMETA` with `XrShareSpacesRecipientGroupsMETA` | the anchors join those groups; at most 32 per request |
 | `xrSaveSpaceFB` with location CLOUD | uploads without recipients, visible to the owner |
 | `xrQuerySpacesFB` with location CLOUD | cloud anchors the user owns or was shared |
-| `xrQuerySpacesFB` with `XrSpaceGroupUuidFilterInfoMETA`, chained to the query info (the registry) or as its `filter` (the extension's text, OVRPlugin) | every cloud anchor of the group, whoever shared it; none completes with `XR_ERROR_SPACE_GROUP_NOT_FOUND_META` |
+| `xrQuerySpacesFB` with `XrSpaceGroupUuidFilterInfoMETA`, chained to the query info (the registry) or as its `filter` (the extension's text, OVRPlugin) | every cloud anchor of the group, whoever shared it; none completes with `XR_ERROR_SPACE_GROUP_NOT_FOUND_META`. An `XrSpaceUuidFilterInfoFB` chained to the group filter keeps only those uuids, as OVRPlugin's `LoadUnboundSharedAnchorsAsync` with uuids passes it |
 
 - Sharing needs the SHARABLE component enabled (`XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB`);
   anchors support it with a sharing extension enabled.

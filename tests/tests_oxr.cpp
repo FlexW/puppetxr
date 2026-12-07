@@ -9514,6 +9514,29 @@ TEST_F(OxrSharingTest, group_filter_may_be_the_query_filter)
     EXPECT_EQ(result, XR_SUCCESS);
 }
 
+// Regression: OVRPlugin's LoadUnboundSharedAnchorsAsync(group, uuids) chains the anchors'
+// XrSpaceUuidFilterInfoFB to the group filter; the group's room and other anchors came back too
+TEST_F(OxrSharingTest, group_filter_keeps_the_uuid_filter_chained_to_it)
+{
+    start_sharing();
+    XrUuidEXT first  = {};
+    XrUuidEXT second = {};
+    EXPECT_EQ(share_with_group(discover_room(), group_uuid(1)), XR_SUCCESS);
+    EXPECT_EQ(share_with_group(sharable_anchor(&first), group_uuid(1)), XR_SUCCESS);
+    EXPECT_EQ(share_with_group(sharable_anchor(&second), group_uuid(1)), XR_SUCCESS);
+
+    relaunch_as("7");
+    const XrSpaceStorageLocationFilterInfoFB in_cloud = { .type = XR_TYPE_SPACE_STORAGE_LOCATION_FILTER_INFO_FB, .location = XR_SPACE_STORAGE_LOCATION_CLOUD_FB };
+    const XrSpaceUuidFilterInfoFB            by_uuid  = { .type = XR_TYPE_SPACE_UUID_FILTER_INFO_FB, .next = &in_cloud, .uuidCount = 1, .uuids = &second };
+    const XrSpaceGroupUuidFilterInfoMETA     in_group = { .type = XR_TYPE_SPACE_GROUP_UUID_FILTER_INFO_META, .next = &by_uuid, .groupUuid = group_uuid(1) };
+    const XrSpaceQueryInfoFB                 info     = { .type = XR_TYPE_SPACE_QUERY_INFO_FB, .queryAction = XR_SPACE_QUERY_ACTION_LOAD_FB, .maxResultCount = 32, .filter = (const XrSpaceFilterInfoBaseHeaderFB*)&in_group };
+    XrSpaceQueryResultFB                     found[16] = {};
+    XrResult                                 result    = XR_ERROR_RUNTIME_FAILURE;
+    ASSERT_EQ(run_query(info, found, 16, &result), 1u) << "only the anchor asked for";
+    EXPECT_EQ(result, XR_SUCCESS);
+    EXPECT_EQ(memcmp(found[0].uuid.data, second.data, sizeof(second.data)), 0);
+}
+
 // MRUK's ShareRoomsAsync shares the room anchor with a group; a guest's LoadSceneFromSharedRooms
 // queries the group and builds the room from the room and its children, the global mesh among them
 TEST_F(OxrSharingTest, shared_rooms_load_with_everything_in_them)

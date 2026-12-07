@@ -9491,6 +9491,19 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrQuerySpacesFB (XrSession session, co
     {
         group_uuid = uuid_from_xr(((const XrSpaceGroupUuidFilterInfoMETA*)query->filter)->groupUuid);
         group      = true;
+        // OVRPlugin chains the anchors' XrSpaceUuidFilterInfoFB (LoadUnboundSharedAnchorsAsync with UUIDs) and a
+        // storage location after the group filter
+        for (const XrBaseInStructure* next = ((const XrBaseInStructure*)query->filter)->next; next; next = next->next)
+        {
+            if (next->type == XR_TYPE_SPACE_UUID_FILTER_INFO_FB)
+            {
+                const XrResult result = parse_entity_filter(next, XR_TYPE_SPACE_COMPONENT_FILTER_INFO_FB, XR_TYPE_SPACE_UUID_FILTER_INFO_FB, filter);
+                if (XR_FAILED(result))
+                {
+                    return result;
+                }
+            }
+        }
     }
     else if (query->filter)
     {
