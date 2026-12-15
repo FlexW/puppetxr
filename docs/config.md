@@ -172,19 +172,22 @@ and reach far below the eyes' field of view.
 A preset is a headset as Meta's PC runtime (Link) presents it: the system name and vendor id of
 `xrGetSystemProperties`, the `XR_META_headset_id` UUID, the controller, the eye buffer size the
 runtime recommends (`xrEnumerateViewConfigurationViews`), the refresh rates of
-`XR_FB_display_refresh_rate` and how tracked hands aim (`hands.aim`; `quest3` for every preset). Meta's OVRPlugin takes its headset type from the UUID (OVRPlugin 207
+`XR_FB_display_refresh_rate`, whether it supports environment depth and how tracked hands aim (`hands.aim`; `quest3` for every preset). Meta's OVRPlugin takes its headset type from the UUID (OVRPlugin 207
 treats an unknown one as a Quest 2, and falls back to the system name without the extension), so
 MRUK and the Meta XR SDKs see the model the preset names and pick its controller models. Table `sim_device_presets` in `src/sim.cpp`,
 `sim_apply_device`; keys in the file or the environment change any value afterwards.
 
-| `device` | System name | Headset id | OVRPlugin type | Controller | Eye buffer | Refresh rates (Hz) |
-|---|---|---|---|---|---|---|
-| `quest3` (default) | Meta Quest 3 | `6409e3b3-5089-4ed6-868e-aaed82da3676` | `Meta_Link_Quest_3` | `meta_touch_plus` | 1680x1760 | 72, 80, 90, 120 |
-| `quest3s` | Meta Quest 3S | `8c2ec447-ac73-419f-9096-36a772337862` | `Meta_Link_Quest_3S` | `meta_touch_plus` | 1440x1584 | 72, 80, 90, 120 |
-| `quest2` | Oculus Quest2 | `525078a5-5aab-4dc9-b802-1ebd6c7cfff4` | `Oculus_Link_Quest_2` | `oculus_touch` | 1440x1584 | 72, 80, 90, 120 |
-| `questpro` | Meta Quest Pro | `990986c7-9bad-475f-8983-c1c7bd49ad51` | `Meta_Link_Quest_Pro` | `meta_touch_pro` | 1800x1920 | 72, 90 |
+| `device` | System name | Headset id | OVRPlugin type | Controller | Eye buffer | Refresh rates (Hz) | Environment depth |
+|---|---|---|---|---|---|---|---|
+| `quest3` (default) | Meta Quest 3 | `6409e3b3-5089-4ed6-868e-aaed82da3676` | `Meta_Link_Quest_3` | `meta_touch_plus` | 1680x1760 | 72, 80, 90, 120 | yes |
+| `quest3s` | Meta Quest 3S | `8c2ec447-ac73-419f-9096-36a772337862` | `Meta_Link_Quest_3S` | `meta_touch_plus` | 1440x1584 | 72, 80, 90, 120 | yes |
+| `quest2` | Oculus Quest2 | `525078a5-5aab-4dc9-b802-1ebd6c7cfff4` | `Oculus_Link_Quest_2` | `oculus_touch` | 1440x1584 | 72, 80, 90, 120 | no |
+| `questpro` | Meta Quest Pro | `990986c7-9bad-475f-8983-c1c7bd49ad51` | `Meta_Link_Quest_Pro` | `meta_touch_pro` | 1800x1920 | 72, 90 | no |
 
 - The vendor id is Meta's, `0x2833`, for every preset.
+- Without environment depth `XR_META_environment_depth` stays offered, the system reports `supportsEnvironmentDepth` and
+  `supportsHandRemoval` false and `xrCreateEnvironmentDepthProviderMETA` fails (docs/openxr.md, Environment depth).
+  `XR_META_environment_raycast` still answers.
 - The refresh rate stays `clock.refresh_rate_hz` (90 by default), which every preset offers.
 - The field of view stays `views.fov_degrees` for every preset: one symmetric angle, as recordings
   store it. The models' own asymmetric eye angles need a recording format version (TODO.md).

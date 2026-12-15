@@ -744,6 +744,10 @@ Without a room nothing is drawn. `xrEnumerateEnvironmentBlendModes` reports `OPA
 
 `XR_META_environment_depth`: one provider per session, created stopped; start and stop
 of a provider already in that state return `XR_ERROR_UNEXPECTED_STATE_PASSTHROUGH_FB`.
+A preset without environment depth (`quest2`, `questpro`, docs/config.md, Device presets) reports
+`supportsEnvironmentDepth` and `supportsHandRemoval` false and fails provider creation with
+`XR_ERROR_FEATURE_UNSUPPORTED`, which the registry does not list for it, as for a headless
+session's depth swapchain below.
 One swapchain per provider: `OXR_DEPTH_IMAGES` (4, like Quest 3) D16 images of two layers at
 the sensor's resolution (`environment_depth.width` x `height`, docs/config.md, Environment
 depth; `comp_create_depth_target`; headless sessions get `XR_ERROR_FEATURE_UNSUPPORTED`).

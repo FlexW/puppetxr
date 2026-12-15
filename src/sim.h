@@ -906,6 +906,7 @@ struct SIM_Config
     char             trace[256];                 // xr* functions whose calls are logged with their arguments and results: "*" all, else names with * wildcards, comma separated; empty none (docs/openxr.md, API trace)
     u32              vendor_id;
     u8               headset_id[16];             // XR_META_headset_id; OVRPlugin's headset type comes from it
+    b8               supports_environment_depth; // XR_META_environment_depth reports and creates depth; the extension is offered either way
     b8               device_from_env;            // PUPPETXR_DEVICE chose the preset, which the file's "device" does not change
     b8               lens_mask;                  // the lens mask on: drawn black and given to apps (XR_KHR_visibility_mask); off shows the whole view
     b8               accept_time_zero;           // locates at time 0 use the latest time, for OVRPlugin; the spec says invalid

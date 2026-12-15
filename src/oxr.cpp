@@ -5597,8 +5597,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrGetSystemProperties (XrInstance inst
             ((XrSystemPassthroughPropertiesFB*)next)->supportsPassthrough = inst->ext.FB_passthrough ? XR_TRUE : XR_FALSE;
             break;
         case XR_TYPE_SYSTEM_ENVIRONMENT_DEPTH_PROPERTIES_META:
-            ((XrSystemEnvironmentDepthPropertiesMETA*)next)->supportsEnvironmentDepth = inst->ext.META_environment_depth ? XR_TRUE : XR_FALSE;
-            ((XrSystemEnvironmentDepthPropertiesMETA*)next)->supportsHandRemoval      = inst->ext.META_environment_depth ? XR_TRUE : XR_FALSE;
+            ((XrSystemEnvironmentDepthPropertiesMETA*)next)->supportsEnvironmentDepth = inst->ext.META_environment_depth && config.supports_environment_depth ? XR_TRUE : XR_FALSE;
+            ((XrSystemEnvironmentDepthPropertiesMETA*)next)->supportsHandRemoval      = inst->ext.META_environment_depth && config.supports_environment_depth ? XR_TRUE : XR_FALSE;
             break;
         case XR_TYPE_SYSTEM_ENVIRONMENT_RAYCAST_PROPERTIES_META:
             ((XrSystemEnvironmentRaycastPropertiesMETA*)next)->supportsEnvironmentRaycast = inst->ext.META_environment_raycast ? XR_TRUE : XR_FALSE;
@@ -11305,6 +11305,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateEnvironmentDepthProviderMETA (
     OXR_CHECK(info->createFlags == 0);
     OXR_CHECK(out_provider);
     OXR_Runtime* rt = runtime();
+    // Not in the registry's list for this function, as for a headless session's depth swapchain
+    if (!sim_get_config(rt->sim).supports_environment_depth)
+    {
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    }
     if (rt->depth_providers.is_valid(sess->depth_provider))
     {
         return XR_ERROR_LIMIT_REACHED;

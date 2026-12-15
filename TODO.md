@@ -138,6 +138,10 @@ advertised: cts_vulkan2 103 cases, 0 failing (2026-10-20).
   (puppetxr: `HIT_POINT_OUTSIDE_OF_FOV`); hits wander by about 10 mm over 30 s (the depth noise is new every capture,
   see the rounded edges item below). Start: `raycast_depth` in `src/oxr.cpp`; measure the sideways case with
   origins at known offsets from the head on a Quest 3 first. Done when a gtest reproduces each measured status
+- [ ] presets without environment depth (`quest2`, `questpro`): environment raycasts still answer there;
+  whether Meta's runtime answers them there is not measured. Start: measure `XrSystemEnvironmentRaycastPropertiesMETA` and
+  `xrCreateEnvironmentRaycasterAsyncMETA` on a Quest 2 or Pro, then follow `SIM_Config::supports_environment_depth` as environment
+  depth does (`oxr_xrCreateEnvironmentDepthProviderMETA`). Done when a gtest on `quest2` sees what the headset reports
 - [ ] Windows sample references re-recorded with the Quest-like defaults: `tools/sample_tests.py` runs the `unity_*` and
   `unreal_*` tests with `PUPPETXR_ENVIRONMENT_DEPTH=eyes` and `PUPPETXR_ENVIRONMENT_RAYCAST=mesh`, as their references
   were recorded. Re-record on Windows with the editors those that show depth or raycast (`unity_depthapi_*`, the MRUK
