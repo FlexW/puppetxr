@@ -637,13 +637,16 @@ SDK ships their header, so `oxr_internal.h` writes out the registry values and s
 ## Spatial entity contexts
 
 `XR_EXT_spatial_entity` (needs `XR_EXT_future`) with `XR_EXT_spatial_marker_tracking` (needs
-the former) report QR props (`docs/props.md`) as markers. Types in `oxr_internal.h`
-(`OXR_SpatialContext`, `OXR_SpatialEntity`, `OXR_SpatialSnapshot`), code in `src/oxr.cpp`
-under "Spatial entities".
+the former) report QR props (`docs/props.md`) as markers; `XR_EXT_spatial_anchor` (needs
+`XR_EXT_spatial_entity`) adds anchors the app creates. Types in `oxr_internal.h`
+(`OXR_SpatialContext`, `OXR_ContextEntity`, `OXR_SpatialEntity`, `OXR_SpatialSnapshot`), code in
+`src/oxr.cpp` under "Spatial entities".
 
-- Capabilities: only `MARKER_TRACKING_QR_CODE`, and only with marker tracking enabled. Its
-  components are `BOUNDED_2D` and `MARKER`, its features `FIXED_SIZE_MARKERS` (reported
-  extents become the given side length) and `STATIC_MARKERS` (accepted, changes nothing).
+- Capabilities: `MARKER_TRACKING_QR_CODE` with marker tracking enabled, `ANCHOR` with spatial
+  anchors enabled. QR codes have the components `BOUNDED_2D` and `MARKER`, the features
+  `FIXED_SIZE_MARKERS` (reported extents become the given side length) and `STATIC_MARKERS`
+  (accepted, changes nothing); anchors the component `ANCHOR` and no features. An entity has
+  its capability's components that the context enabled.
 - Context creation checks in this order: no configs, unsupported capability, a config struct
   not matching its capability (validation failure), no components, a component the capability
   lacks, the same capability twice, a marker size not finite and positive (validation failure).
@@ -653,10 +656,21 @@ under "Spatial entities".
   within 70 degrees and the head is at most 25 times its size away (`marker_in_view`).
   Otherwise its entity is `PAUSED`; once the prop is gone or no QR code it is `STOPPED` for
   good (`OXR_SpatialMarker::stopped`).
-- Entities: discovery gives every QR prop in view without an entity one, ids from the session
-  counter `OXR_Session::spatial_entity_ids` so they are unique across contexts. A context keeps
-  at most `OXR_MAX_SPATIAL_ENTITIES` (64). A discovery snapshot holds all of them, filtered by
-  tracking state; an update snapshot the listed entities, duplicates once.
+- Entities: discovery gives every QR prop in view without an entity one, in contexts with the QR
+  capability only, ids from the session counter `OXR_Session::spatial_entity_ids` so they are
+  unique across contexts. A context keeps at most `OXR_MAX_SPATIAL_ENTITIES` (64) markers and
+  anchors together. A discovery snapshot holds all of them, filtered by tracking state and, when
+  components are asked for, to those having at least one of them; an update snapshot the listed
+  entities, duplicates once.
+- Anchors (`xrCreateSpatialAnchorEXT`): only in a context with the anchor capability, else a
+  validation failure. The base space is located at the given time and the anchor keeps that pose
+  in the simulator's frame, so it stays fixed in the room: head motion and recentering leave it,
+  tracking drift moves it in STAGE like the room (`docs/anchors.md`). It is `TRACKING` whenever
+  the snapshot's base space is located, `PAUSED` otherwise; the `ANCHOR` component is its pose in
+  the base space. A base space not located at the time is `XR_ERROR_RUNTIME_FAILURE`, a full
+  context `XR_ERROR_LIMIT_REACHED`. An anchor lives until its context or the last handle naming
+  it (the one returned, or one from its id) is destroyed; then it is no longer discovered and its
+  id is invalid. No persistence: `XR_EXT_spatial_persistence` is not implemented.
 - Recommendations: each `xrWaitFrame` (`poll_spatial_contexts`) queues one
   `XrEventDataSpatialDiscoveryRecommendedEXT` per completed context that sees a code without an
   entity; the next discovery re-arms it. Moving codes are no reason. `xrPollEvent` drops

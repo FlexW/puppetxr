@@ -20327,7 +20327,8 @@ TEST_F(OxrKeyboardTrackingTest, moving_keyboards_are_located_where_they_are_at_t
 }
 
 //
-// XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking: QR code props as markers
+// XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking: QR code props as markers;
+// XR_EXT_spatial_anchor
 //
 
 namespace
@@ -20361,20 +20362,32 @@ struct SpatialXr
 };
 
 const XrSpatialComponentTypeEXT marker_components[] = { XR_SPATIAL_COMPONENT_TYPE_BOUNDED_2D_EXT, XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT };
+const XrSpatialComponentTypeEXT anchor_component    = XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT;
 
 struct OxrSpatialTest : OxrTest
 {
-    SpatialXr spatial = {};
-    XrSpace   stage   = XR_NULL_HANDLE;
-    XrTime    now     = 0;
+    SpatialXr                    spatial                  = {};
+    PFN_xrCreateSpatialAnchorEXT xrCreateSpatialAnchorEXT = nullptr;
+    XrSpace                      stage                    = XR_NULL_HANDLE;
+    XrTime                       now                      = 0;
 
-    void start (b8 markers = true)
+    void start (b8 markers = true, b8 anchors = false)
     {
-        const char* const extensions[] = { XR_MND_HEADLESS_EXTENSION_NAME, XR_EXT_FUTURE_EXTENSION_NAME, XR_EXT_SPATIAL_ENTITY_EXTENSION_NAME, XR_EXT_SPATIAL_MARKER_TRACKING_EXTENSION_NAME };
-        ASSERT_EQ(create_instance(extensions, markers ? 4 : 3), XR_SUCCESS);
+        const char* extensions[5]    = { XR_MND_HEADLESS_EXTENSION_NAME, XR_EXT_FUTURE_EXTENSION_NAME, XR_EXT_SPATIAL_ENTITY_EXTENSION_NAME };
+        u32         extensions_count = 3;
+        if (markers)
+        {
+            extensions[extensions_count++] = XR_EXT_SPATIAL_MARKER_TRACKING_EXTENSION_NAME;
+        }
+        if (anchors)
+        {
+            extensions[extensions_count++] = XR_EXT_SPATIAL_ANCHOR_EXTENSION_NAME;
+        }
+        ASSERT_EQ(create_instance(extensions, extensions_count), XR_SUCCESS);
 #define LOAD(fn) ASSERT_EQ(gipa(instance, #fn, (PFN_xrVoidFunction*)&spatial.fn), XR_SUCCESS) << #fn;
         SPATIAL_FUNCTIONS(LOAD)
 #undef LOAD
+        ASSERT_EQ(gipa(instance, "xrCreateSpatialAnchorEXT", (PFN_xrVoidFunction*)&xrCreateSpatialAnchorEXT), anchors ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED);
         const XrSystemGetInfo system_info = { .type = XR_TYPE_SYSTEM_GET_INFO, .formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY };
         ASSERT_EQ(xr.xrGetSystem(instance, &system_info, &system), XR_SUCCESS);
         create_session();
@@ -20464,6 +20477,71 @@ struct OxrSpatialTest : OxrTest
         return status;
     }
 
+    // As an app does it: the anchor capability, and the QR one too with `markers`, the future polled until ready
+    XrResult create_anchor_context (XrSpatialContextEXT& out_context, b8 markers = false)
+    {
+        const XrSpatialCapabilityConfigurationAnchorEXT anchor = { .type = XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_ANCHOR_EXT, .capability = XR_SPATIAL_CAPABILITY_ANCHOR_EXT, .enabledComponentCount = 1, .enabledComponents = &anchor_component };
+        const XrSpatialCapabilityConfigurationQrCodeEXT qr     = { .type = XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_QR_CODE_EXT, .capability = XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT, .enabledComponentCount = 2, .enabledComponents = marker_components };
+        const XrSpatialCapabilityConfigurationBaseHeaderEXT* configs[] = { (const XrSpatialCapabilityConfigurationBaseHeaderEXT*)&anchor, (const XrSpatialCapabilityConfigurationBaseHeaderEXT*)&qr };
+        const XrSpatialContextCreateInfoEXT info   = { .type = XR_TYPE_SPATIAL_CONTEXT_CREATE_INFO_EXT, .capabilityConfigCount = markers ? 2u : 1u, .capabilityConfigs = configs };
+        XrFutureEXT                         future = XR_NULL_FUTURE_EXT;
+        const XrResult                      result = spatial.xrCreateSpatialContextAsyncEXT(session, &info, &future);
+        if (result != XR_SUCCESS)
+        {
+            return result;
+        }
+        const XrFuturePollInfoEXT poll  = { .type = XR_TYPE_FUTURE_POLL_INFO_EXT, .future = future };
+        XrFuturePollResultEXT     state = { .type = XR_TYPE_FUTURE_POLL_RESULT_EXT };
+        EXPECT_EQ(spatial.xrPollFutureEXT(instance, &poll, &state), XR_SUCCESS);
+        EXPECT_EQ(state.state, XR_FUTURE_STATE_READY_EXT);
+        XrCreateSpatialContextCompletionEXT completion = { .type = XR_TYPE_CREATE_SPATIAL_CONTEXT_COMPLETION_EXT };
+        EXPECT_EQ(spatial.xrCreateSpatialContextCompleteEXT(session, future, &completion), XR_SUCCESS);
+        EXPECT_EQ(completion.futureResult, XR_SUCCESS);
+        out_context = completion.spatialContext;
+        return XR_SUCCESS;
+    }
+
+    XrResult create_anchor (XrSpatialContextEXT context, XrSpace base, const XrPosef& pose, XrSpatialEntityEXT& out_entity, XrSpatialEntityIdEXT& out_id)
+    {
+        const XrSpatialAnchorCreateInfoEXT info = { .type = XR_TYPE_SPATIAL_ANCHOR_CREATE_INFO_EXT, .baseSpace = base, .time = now, .pose = pose };
+        return xrCreateSpatialAnchorEXT(context, &info, &out_id, &out_entity);
+    }
+
+    // Up to 8 entities with their anchor poses; untouched data keeps 0xCD bytes
+    struct AnchorQuery
+    {
+        u32                             count;
+        XrSpatialEntityIdEXT            ids[8];
+        XrSpatialEntityTrackingStateEXT states[8];
+        XrPosef                         poses[8];
+    };
+
+    XrResult query_anchors (XrSpatialSnapshotEXT snapshot, AnchorQuery& out)
+    {
+        memset(&out, 0xCD, sizeof(out));
+        const XrSpatialComponentDataQueryConditionEXT condition = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_CONDITION_EXT, .componentTypeCount = 1, .componentTypes = &anchor_component };
+        XrSpatialComponentAnchorListEXT               list      = { .type = XR_TYPE_SPATIAL_COMPONENT_ANCHOR_LIST_EXT, .locationCount = 8, .locations = out.poses };
+        XrSpatialComponentDataQueryResultEXT          result    = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_RESULT_EXT, .next = &list, .entityIdCapacityInput = 8, .entityIds = out.ids, .entityStateCapacityInput = 8, .entityStates = out.states };
+        const XrResult                                status    = spatial.xrQuerySpatialComponentDataEXT(snapshot, &condition, &result);
+        out.count = result.entityIdCountOutput;
+        return status;
+    }
+
+    // One entity, the anchor component, then the snapshot is gone
+    XrResult locate_anchor (XrSpatialContextEXT context, XrSpatialEntityEXT entity, XrSpace base, AnchorQuery& out)
+    {
+        const XrSpatialUpdateSnapshotCreateInfoEXT info     = { .type = XR_TYPE_SPATIAL_UPDATE_SNAPSHOT_CREATE_INFO_EXT, .entityCount = 1, .entities = &entity, .componentTypeCount = 1, .componentTypes = &anchor_component, .baseSpace = base, .time = now };
+        XrSpatialSnapshotEXT                       snapshot = XR_NULL_HANDLE;
+        const XrResult                             result   = spatial.xrCreateSpatialUpdateSnapshotEXT(context, &info, &snapshot);
+        if (result != XR_SUCCESS)
+        {
+            return result;
+        }
+        const XrResult status = query_anchors(snapshot, out);
+        EXPECT_EQ(spatial.xrDestroySpatialSnapshotEXT(snapshot), XR_SUCCESS);
+        return status;
+    }
+
     b8 discovery_recommended (XrSpatialContextEXT context)
     {
         b8 found = false;
@@ -20502,6 +20580,8 @@ TEST_F(OxrSpatialTest, extensions_need_their_dependencies)
     EXPECT_EQ(create_instance(no_future, 2), XR_ERROR_EXTENSION_DEPENDENCY_NOT_ENABLED);
     const char* const no_entity[] = { XR_MND_HEADLESS_EXTENSION_NAME, XR_EXT_FUTURE_EXTENSION_NAME, XR_EXT_SPATIAL_MARKER_TRACKING_EXTENSION_NAME };
     EXPECT_EQ(create_instance(no_entity, 3), XR_ERROR_EXTENSION_DEPENDENCY_NOT_ENABLED);
+    const char* const anchor_without_entity[] = { XR_MND_HEADLESS_EXTENSION_NAME, XR_EXT_FUTURE_EXTENSION_NAME, XR_EXT_SPATIAL_ANCHOR_EXTENSION_NAME };
+    EXPECT_EQ(create_instance(anchor_without_entity, 3), XR_ERROR_EXTENSION_DEPENDENCY_NOT_ENABLED);
 }
 
 TEST_F(OxrSpatialTest, qr_codes_are_the_only_capability)
@@ -20830,6 +20910,226 @@ TEST_F(OxrSpatialTest, recommendations_of_destroyed_contexts_are_dropped)
     look({ 0.0f, 1.6f, 0.0f }, 0.0f);
     ASSERT_EQ(spatial.xrDestroySpatialContextEXT(context), XR_SUCCESS);
     EXPECT_FALSE(discovery_recommended(context));
+}
+
+TEST_F(OxrSpatialTest, anchors_are_a_capability_with_the_anchor_component)
+{
+    start(true, true);
+    u32                    count           = 0;
+    XrSpatialCapabilityEXT capabilities[4] = {};
+    ASSERT_EQ(spatial.xrEnumerateSpatialCapabilitiesEXT(instance, system, 4, &count, capabilities), XR_SUCCESS);
+    ASSERT_EQ(count, 2u);
+    EXPECT_EQ(capabilities[0], XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT);
+    EXPECT_EQ(capabilities[1], XR_SPATIAL_CAPABILITY_ANCHOR_EXT);
+
+    XrSpatialComponentTypeEXT            types[4]   = {};
+    XrSpatialCapabilityComponentTypesEXT components = { .type = XR_TYPE_SPATIAL_CAPABILITY_COMPONENT_TYPES_EXT, .componentTypeCapacityInput = 4, .componentTypes = types };
+    ASSERT_EQ(spatial.xrEnumerateSpatialCapabilityComponentTypesEXT(instance, system, XR_SPATIAL_CAPABILITY_ANCHOR_EXT, &components), XR_SUCCESS);
+    ASSERT_EQ(components.componentTypeCountOutput, 1u);
+    EXPECT_EQ(types[0], XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT);
+    XrSpatialCapabilityFeatureEXT features[4] = {};
+    count                                     = 7;
+    ASSERT_EQ(spatial.xrEnumerateSpatialCapabilityFeaturesEXT(instance, system, XR_SPATIAL_CAPABILITY_ANCHOR_EXT, 4, &count, features), XR_SUCCESS);
+    EXPECT_EQ(count, 0u);
+}
+
+TEST_F(OxrSpatialTest, without_the_anchor_extension_anchors_are_unsupported)
+{
+    start();
+    XrSpatialComponentTypeEXT            types[4]   = {};
+    XrSpatialCapabilityComponentTypesEXT components = { .type = XR_TYPE_SPATIAL_CAPABILITY_COMPONENT_TYPES_EXT, .componentTypeCapacityInput = 4, .componentTypes = types };
+    EXPECT_EQ(spatial.xrEnumerateSpatialCapabilityComponentTypesEXT(instance, system, XR_SPATIAL_CAPABILITY_ANCHOR_EXT, &components), XR_ERROR_SPATIAL_CAPABILITY_UNSUPPORTED_EXT);
+    XrSpatialContextEXT context = XR_NULL_HANDLE;
+    EXPECT_EQ(create_anchor_context(context), XR_ERROR_SPATIAL_CAPABILITY_UNSUPPORTED_EXT);
+}
+
+// An anchor made in one space, located every frame in another
+TEST_F(OxrSpatialTest, an_anchor_is_located_through_update_snapshots)
+{
+    start(false, true);
+    const XrSpace       local   = reference_space(XR_REFERENCE_SPACE_TYPE_LOCAL);
+    XrSpatialContextEXT context = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(context), XR_SUCCESS);
+    const XrPosef        pose   = pose_to_xr({ { 0.2f, -0.3f, -0.5f }, zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.4f) });
+    XrSpatialEntityEXT   entity = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT id     = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    ASSERT_EQ(create_anchor(context, local, pose, entity, id), XR_SUCCESS);
+    EXPECT_NE(entity, XrSpatialEntityEXT(XR_NULL_HANDLE));
+    EXPECT_NE(id, XR_NULL_SPATIAL_ENTITY_ID_EXT);
+
+    XrSpaceLocation local_in_stage = { .type = XR_TYPE_SPACE_LOCATION };
+    ASSERT_EQ(xr.xrLocateSpace(local, stage, now, &local_in_stage), XR_SUCCESS);
+    const XrPosef in_stage = pose_to_xr(zm::pose_mul(pose_from_xr(local_in_stage.pose), pose_from_xr(pose)));
+    AnchorQuery   result   = {};
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    ASSERT_EQ(result.count, 1u);
+    EXPECT_EQ(result.ids[0], id);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT);
+    expect_pose_near(result.poses[0], in_stage);
+    ASSERT_EQ(locate_anchor(context, entity, local, result), XR_SUCCESS);
+    expect_pose_near(result.poses[0], pose);
+
+    // A component list not asked for is refused, a short one too small
+    const XrSpatialUpdateSnapshotCreateInfoEXT info     = { .type = XR_TYPE_SPATIAL_UPDATE_SNAPSHOT_CREATE_INFO_EXT, .entityCount = 1, .entities = &entity, .baseSpace = stage, .time = now };
+    XrSpatialSnapshotEXT                       snapshot = XR_NULL_HANDLE;
+    ASSERT_EQ(spatial.xrCreateSpatialUpdateSnapshotEXT(context, &info, &snapshot), XR_SUCCESS);
+    XrPosef                                 poses[2]  = {};
+    XrSpatialComponentAnchorListEXT         list      = { .type = XR_TYPE_SPATIAL_COMPONENT_ANCHOR_LIST_EXT, .locationCount = 0, .locations = poses };
+    XrSpatialEntityIdEXT                    ids[2]    = {};
+    XrSpatialComponentDataQueryResultEXT    query     = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_RESULT_EXT, .next = &list, .entityIdCapacityInput = 2, .entityIds = ids };
+    const XrSpatialComponentTypeEXT         bounded   = XR_SPATIAL_COMPONENT_TYPE_BOUNDED_2D_EXT;
+    XrSpatialComponentDataQueryConditionEXT condition = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_CONDITION_EXT, .componentTypeCount = 1, .componentTypes = &bounded };
+    EXPECT_EQ(spatial.xrQuerySpatialComponentDataEXT(snapshot, &condition, &query), XR_ERROR_VALIDATION_FAILURE);
+    condition.componentTypes = &anchor_component;
+    EXPECT_EQ(spatial.xrQuerySpatialComponentDataEXT(snapshot, &condition, &query), XR_ERROR_SIZE_INSUFFICIENT);
+    list.locationCount = 2;
+    ASSERT_EQ(spatial.xrQuerySpatialComponentDataEXT(snapshot, &condition, &query), XR_SUCCESS);
+    ASSERT_EQ(query.entityIdCountOutput, 1u);
+    expect_pose_near(poses[0], in_stage);
+    EXPECT_EQ(spatial.xrDestroySpatialSnapshotEXT(snapshot), XR_SUCCESS);
+
+    // Spec: discovery and update snapshots refuse components the context did not enable
+    const XrSpatialComponentTypeEXT            marker      = XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT;
+    const XrSpatialUpdateSnapshotCreateInfoEXT not_enabled = { .type = XR_TYPE_SPATIAL_UPDATE_SNAPSHOT_CREATE_INFO_EXT, .entityCount = 1, .entities = &entity, .componentTypeCount = 1, .componentTypes = &marker, .baseSpace = stage, .time = now };
+    EXPECT_EQ(spatial.xrCreateSpatialUpdateSnapshotEXT(context, &not_enabled, &snapshot), XR_ERROR_SPATIAL_COMPONENT_NOT_ENABLED_EXT);
+
+    // Destroying the context destroys the anchor's handle
+    ASSERT_EQ(spatial.xrDestroySpatialContextEXT(context), XR_SUCCESS);
+    EXPECT_EQ(spatial.xrDestroySpatialEntityEXT(entity), XR_ERROR_HANDLE_INVALID);
+}
+
+// The anchor is fixed to the room: it stays tracked out of view, and tracking drift moves it in
+// STAGE as it moves the room
+TEST_F(OxrSpatialTest, anchors_stay_where_they_were_made_in_the_room)
+{
+    start(false, true);
+    XrSpatialContextEXT context = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(context), XR_SUCCESS);
+    const XrPosef        pose   = pose_to_xr({ { 0.5f, 0.8f, -1.2f }, zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, -0.7f) });
+    XrSpatialEntityEXT   entity = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT id     = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    ASSERT_EQ(create_anchor(context, stage, pose, entity, id), XR_SUCCESS);
+
+    look({ 2.0f, 1.2f, 3.0f }, zm::PI);
+    AnchorQuery result = {};
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT) << "behind the head and far away";
+    expect_pose_near(result.poses[0], pose);
+
+    ASSERT_TRUE(sim_set_tracking_drift(oxr_get_sim(), drift_step));
+    now = frame().predictedDisplayTime;
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    expect_pose_near(result.poses[0], pose_to_xr(zm::pose_relative(drift_step, pose_from_xr(pose))));
+    EXPECT_GT(zm::length(pose_from_xr(result.poses[0]).position - pose_from_xr(pose).position), 0.1f);
+}
+
+TEST_F(OxrSpatialTest, anchors_are_validated)
+{
+    start(true, true);
+    XrSpatialContextEXT qr_only = XR_NULL_HANDLE;
+    ASSERT_EQ(create_context(qr_only), XR_SUCCESS);
+    XrSpatialEntityEXT   entity   = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT id       = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    const XrPosef        identity = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+    EXPECT_EQ(create_anchor(qr_only, stage, identity, entity, id), XR_ERROR_VALIDATION_FAILURE) << "a context without the anchor capability";
+    const XrSpatialComponentTypeEXT anchor_and_marker[] = { XR_SPATIAL_COMPONENT_TYPE_BOUNDED_2D_EXT, XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT };
+    EXPECT_EQ(create_context(qr_only, anchor_and_marker, 2), XR_ERROR_SPATIAL_COMPONENT_UNSUPPORTED_FOR_CAPABILITY_EXT) << "the anchor component for QR codes";
+
+    XrSpatialCapabilityConfigurationAnchorEXT anchor = { .type = XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_QR_CODE_EXT, .capability = XR_SPATIAL_CAPABILITY_ANCHOR_EXT, .enabledComponentCount = 1, .enabledComponents = &anchor_component };
+    const XrSpatialCapabilityConfigurationBaseHeaderEXT* configs[] = { (const XrSpatialCapabilityConfigurationBaseHeaderEXT*)&anchor };
+    const XrSpatialContextCreateInfoEXT info   = { .type = XR_TYPE_SPATIAL_CONTEXT_CREATE_INFO_EXT, .capabilityConfigCount = 1, .capabilityConfigs = configs };
+    XrFutureEXT                         future = XR_NULL_FUTURE_EXT;
+    EXPECT_EQ(spatial.xrCreateSpatialContextAsyncEXT(session, &info, &future), XR_ERROR_VALIDATION_FAILURE) << "a QR code struct for the anchor capability";
+    anchor.type              = XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_ANCHOR_EXT;
+    anchor.enabledComponents = &marker_components[1];
+    EXPECT_EQ(spatial.xrCreateSpatialContextAsyncEXT(session, &info, &future), XR_ERROR_SPATIAL_COMPONENT_UNSUPPORTED_FOR_CAPABILITY_EXT) << "the marker component for anchors";
+    anchor.enabledComponentCount = 0;
+    EXPECT_EQ(spatial.xrCreateSpatialContextAsyncEXT(session, &info, &future), XR_ERROR_SPATIAL_CAPABILITY_CONFIGURATION_INVALID_EXT);
+
+    XrSpatialContextEXT context = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(context), XR_SUCCESS);
+    XrSpatialAnchorCreateInfoEXT create = { .type = XR_TYPE_SPATIAL_ANCHOR_CREATE_INFO_EXT, .baseSpace = stage, .time = now, .pose = identity };
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(XR_NULL_HANDLE, &create, &id, &entity), XR_ERROR_HANDLE_INVALID);
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, nullptr, &id, &entity), XR_ERROR_VALIDATION_FAILURE);
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, nullptr, &entity), XR_ERROR_VALIDATION_FAILURE);
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, nullptr), XR_ERROR_VALIDATION_FAILURE);
+    create.type = XR_TYPE_SPATIAL_ENTITY_FROM_ID_CREATE_INFO_EXT;
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, &entity), XR_ERROR_VALIDATION_FAILURE);
+    create.type      = XR_TYPE_SPATIAL_ANCHOR_CREATE_INFO_EXT;
+    create.baseSpace = XR_NULL_HANDLE;
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, &entity), XR_ERROR_HANDLE_INVALID);
+    create.baseSpace = stage;
+    create.time      = 0;
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, &entity), XR_ERROR_TIME_INVALID);
+    create.time        = now;
+    create.pose        = { { 0, 0, 0, 0 }, { 0, 0, 0 } };
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, &entity), XR_ERROR_POSE_INVALID);
+    create.pose.orientation.w = NAN;
+    EXPECT_EQ(xrCreateSpatialAnchorEXT(context, &create, &id, &entity), XR_ERROR_POSE_INVALID);
+
+    // A context holds OXR_MAX_SPATIAL_ENTITIES; a destroyed anchor frees its place
+    XrSpatialEntityEXT entities[OXR_MAX_SPATIAL_ENTITIES] = {};
+    for (u32 i = 0; i < OXR_MAX_SPATIAL_ENTITIES; i++)
+    {
+        ASSERT_EQ(create_anchor(context, stage, identity, entities[i], id), XR_SUCCESS) << i;
+    }
+    EXPECT_EQ(create_anchor(context, stage, identity, entity, id), XR_ERROR_LIMIT_REACHED);
+    ASSERT_EQ(spatial.xrDestroySpatialEntityEXT(entities[3]), XR_SUCCESS);
+    EXPECT_EQ(create_anchor(context, stage, identity, entity, id), XR_SUCCESS);
+}
+
+// Spec: an anchor is discoverable in its context until destroyed; it is destroyed with the last
+// handle naming it. Anchors are no reason to recommend discovery and anchor contexts find no codes
+TEST_F(OxrSpatialTest, anchors_are_discoverable_until_their_last_handle_is_destroyed)
+{
+    start(true, true);
+    add_qr({ 0.0f, 1.6f, -1.0f }, "code");
+    XrSpatialContextEXT anchors_only = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(anchors_only), XR_SUCCESS);
+    XrSpatialContextEXT both = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(both, true), XR_SUCCESS);
+    const XrPosef        pose   = pose_to_xr({ { 0.3f, 1.0f, -0.4f }, zm::QUAT_IDENTITY });
+    XrSpatialEntityEXT   entity = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT id     = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    ASSERT_EQ(create_anchor(anchors_only, stage, pose, entity, id), XR_SUCCESS);
+    look({ 0.0f, 1.6f, 0.0f }, 0.0f);
+    EXPECT_FALSE(discovery_recommended(anchors_only));
+
+    AnchorQuery result = {};
+    ASSERT_EQ(query_anchors(discover(anchors_only), result), XR_SUCCESS);
+    ASSERT_EQ(result.count, 1u) << "the anchor, not the code";
+    EXPECT_EQ(result.ids[0], id);
+    expect_pose_near(result.poses[0], pose);
+
+    // Discovery with components asked for has the entities with at least one of them
+    XrSpatialEntityEXT   other    = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT other_id = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    ASSERT_EQ(create_anchor(both, stage, pose, other, other_id), XR_SUCCESS);
+    EXPECT_NE(other_id, id);
+    const XrSpatialComponentDataQueryConditionEXT all    = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_CONDITION_EXT };
+    XrSpatialEntityIdEXT                          ids[4] = {};
+    XrSpatialComponentDataQueryResultEXT          found  = { .type = XR_TYPE_SPATIAL_COMPONENT_DATA_QUERY_RESULT_EXT, .entityIdCapacityInput = 4, .entityIds = ids };
+    ASSERT_EQ(spatial.xrQuerySpatialComponentDataEXT(discover(both), &all, &found), XR_SUCCESS);
+    EXPECT_EQ(found.entityIdCountOutput, 2u) << "the anchor and the code";
+    ASSERT_EQ(spatial.xrQuerySpatialComponentDataEXT(discover(both, &anchor_component, 1), &all, &found), XR_SUCCESS);
+    ASSERT_EQ(found.entityIdCountOutput, 1u);
+    EXPECT_EQ(ids[0], other_id);
+    ASSERT_EQ(spatial.xrQuerySpatialComponentDataEXT(discover(both, marker_components, 2), &all, &found), XR_SUCCESS);
+    ASSERT_EQ(found.entityIdCountOutput, 1u);
+    EXPECT_NE(ids[0], other_id);
+
+    // A second handle keeps the anchor; once the last one goes, so does the anchor
+    const XrSpatialEntityFromIdCreateInfoEXT from_id = { .type = XR_TYPE_SPATIAL_ENTITY_FROM_ID_CREATE_INFO_EXT, .entityId = id };
+    XrSpatialEntityEXT                       second  = XR_NULL_HANDLE;
+    ASSERT_EQ(spatial.xrCreateSpatialEntityFromIdEXT(anchors_only, &from_id, &second), XR_SUCCESS);
+    ASSERT_EQ(spatial.xrDestroySpatialEntityEXT(entity), XR_SUCCESS);
+    ASSERT_EQ(locate_anchor(anchors_only, second, stage, result), XR_SUCCESS);
+    ASSERT_EQ(result.count, 1u);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT);
+    ASSERT_EQ(spatial.xrDestroySpatialEntityEXT(second), XR_SUCCESS);
+    ASSERT_EQ(query_anchors(discover(anchors_only), result), XR_SUCCESS);
+    EXPECT_EQ(result.count, 0u);
+    EXPECT_EQ(spatial.xrCreateSpatialEntityFromIdEXT(anchors_only, &from_id, &second), XR_ERROR_SPATIAL_ENTITY_ID_INVALID_EXT);
 }
 //
 // XR_EXT_render_model, XR_EXT_interaction_render_model

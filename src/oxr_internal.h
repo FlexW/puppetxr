@@ -33,7 +33,7 @@
 #define OXR_MAX_ROOMS         64
 #define OXR_MAX_QUERIES       64
 #define OXR_COLOCATION_POLL_FRAMES 18 // advertisements are looked for five times a second at 90 Hz
-#define OXR_MAX_SPATIAL_ENTITIES   64 // per XR_EXT_spatial_entity context; markers seen beyond it stay undiscovered
+#define OXR_MAX_SPATIAL_ENTITIES   64 // per XR_EXT_spatial_entity context; markers seen beyond it stay undiscovered, anchors beyond it are refused
 
 // XR_META_environment_depth: Quest 3's image count and planes, infinite far plane; the sensor is
 // the config's (SIM_DepthModel)
@@ -149,6 +149,7 @@
     X(META_dynamic_object_keyboard,           "XR_META_dynamic_object_keyboard",                      1)                                                      \
     X(EXT_spatial_entity,                     XR_EXT_SPATIAL_ENTITY_EXTENSION_NAME,                     XR_EXT_spatial_entity_SPEC_VERSION)                     \
     X(EXT_spatial_marker_tracking,            XR_EXT_SPATIAL_MARKER_TRACKING_EXTENSION_NAME,            XR_EXT_spatial_marker_tracking_SPEC_VERSION)            \
+    X(EXT_spatial_anchor,                     XR_EXT_SPATIAL_ANCHOR_EXTENSION_NAME,                     XR_EXT_spatial_anchor_SPEC_VERSION)                     \
     X(EXT_stationary_reference_space,         XR_EXT_STATIONARY_REFERENCE_SPACE_EXTENSION_NAME,         XR_EXT_stationary_reference_space_SPEC_VERSION)         \
     X(EXTX2_stationary_reference_space,       "XR_EXTX2_stationary_reference_space",                  1)                                                      \
     X(META_performance_metrics,               XR_META_PERFORMANCE_METRICS_EXTENSION_NAME,               XR_META_performance_metrics_SPEC_VERSION)               \
@@ -932,23 +933,33 @@ struct OXR_FoveationProfile
 };
 
 //
-// XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking: QR code props (docs/props.md) as markers
+// XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking: QR code props (docs/props.md) as markers;
+// XR_EXT_spatial_anchor: anchors the app creates
 //
 
-// The component types markers have, one bit each in a mask
+// The component types of spatial entities, one bit each in a mask
 enum class OXR_SpatialComponent : u8
 {
     Bounded2D = 0,
     Marker,
+    Anchor,
     Count,
 };
 
-// A QR prop a context discovered; its id is the entity id for good
-struct OXR_SpatialMarker
+enum class OXR_SpatialEntityKind : u8
 {
-    u64 id;      // XrSpatialEntityIdEXT, unique in the session
-    u32 prop;    // SIM_Prop id
-    b8  stopped; // spec: a stopped entity never changes state again
+    Marker = 0, // a QR prop the context discovered
+    Anchor,     // created by xrCreateSpatialAnchorEXT, gone with the last handle naming it
+};
+
+// An entity of a context; its id is the entity id for good
+struct OXR_ContextEntity
+{
+    u64                   id;      // XrSpatialEntityIdEXT, unique in the session
+    OXR_SpatialEntityKind kind;
+    u32                   prop;    // markers: SIM_Prop id
+    Pose                  pose;    // anchors: in the simulator's frame, so fixed to the room
+    b8                    stopped; // spec: a stopped entity never changes state again
 };
 
 struct OXR_SpatialContext
@@ -956,10 +967,12 @@ struct OXR_SpatialContext
     OXR_SessionHandle session;
     u32               components = {};  // enabled OXR_SpatialComponent bits
     f32               marker_size = {}; // XR_SPATIAL_CAPABILITY_FEATURE_MARKER_TRACKING_FIXED_SIZE_MARKERS_EXT, 0 if not given
+    b8                markers = {};     // XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT is configured
+    b8                anchors = {};     // XR_SPATIAL_CAPABILITY_ANCHOR_EXT is configured
     b8                completed = {};   // the app holds the handle, so discovery may be recommended
     b8                recommended = {}; // a recommendation is out that no discovery answered yet
-    OXR_SpatialMarker markers[OXR_MAX_SPATIAL_ENTITIES] = {};
-    u32               markers_count = {};
+    OXR_ContextEntity entities[OXR_MAX_SPATIAL_ENTITIES] = {};
+    u32               entities_count = {};
 };
 
 struct OXR_SpatialEntity
@@ -974,7 +987,7 @@ struct OXR_SnapshotEntity
     u64                             id;
     XrSpatialEntityTrackingStateEXT state;
     u32                             components; // OXR_SpatialComponent bits the snapshot has data for
-    Pose                            center;     // in the snapshot's base space
+    Pose                            center;     // in the snapshot's base space: a marker's centre, an anchor's pose
     f32                             extent;     // edge length
     u64                             buffer;     // XrSpatialBufferIdEXT of the decoded text
     XrSpatialBufferTypeEXT          buffer_type;
