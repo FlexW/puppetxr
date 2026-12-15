@@ -655,7 +655,7 @@ the former) report QR props (`docs/props.md`) as markers; `XR_EXT_spatial_anchor
 - Found: a QR prop is tracked while either eye sees its centre, its front faces the head
   within 70 degrees and the head is at most 25 times its size away (`marker_in_view`).
   Otherwise its entity is `PAUSED`; once the prop is gone or no QR code it is `STOPPED` for
-  good (`OXR_SpatialMarker::stopped`).
+  good (`OXR_ContextEntity::stopped`).
 - Entities: discovery gives every QR prop in view without an entity one, in contexts with the QR
   capability only, ids from the session counter `OXR_Session::spatial_entity_ids` so they are
   unique across contexts. A context keeps at most `OXR_MAX_SPATIAL_ENTITIES` (64) markers and

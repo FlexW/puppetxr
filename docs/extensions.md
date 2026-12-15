@@ -26,7 +26,7 @@ Meta's FB and META extensions follow Horizon OS where it differs from the spec t
 seen on a headset; the layer's doc records the difference. Core OpenXR and ratified extensions
 follow the spec.
 
-Totals: 99 done, 1 partial, 147 no, 16 n/a; effort S 105, M 88, L 43, XL 8, platform 19.
+Totals: 112 done, 1 partial, 136 no, 14 n/a; effort S 106, M 88, L 43, XL 8, platform 18.
 
 ## KHR
 
