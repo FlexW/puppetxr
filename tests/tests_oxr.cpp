@@ -11258,6 +11258,22 @@ struct OxrQuestDepthTest : OxrDepthTest
     OxrQuestDepthTest () { depth_model = "quest3"; }
 };
 
+// A headset without environment depth, which still offers the extension
+struct OxrNoEnvironmentDepthTest : OxrDepthTest
+{
+    void SetUp () override
+    {
+        os_set_env("PUPPETXR_DEVICE", "quest2");
+        OxrDepthTest::SetUp();
+    }
+
+    void TearDown () override
+    {
+        OxrDepthTest::TearDown();
+        os_unset_env("PUPPETXR_DEVICE");
+    }
+};
+
 // A sensor capturing at every frame, yet late: the config's model, not the environment's
 struct OxrEveryFrameDepthTest : OxrDepthTest
 {
@@ -11291,6 +11307,21 @@ TEST_F(OxrDepthTest, system_reports_depth_and_hand_removal)
     ASSERT_EQ(xr.xrGetSystemProperties(instance, system, &props), XR_SUCCESS);
     EXPECT_TRUE(depth_props.supportsEnvironmentDepth);
     EXPECT_TRUE(depth_props.supportsHandRemoval);
+}
+
+TEST_F(OxrNoEnvironmentDepthTest, system_reports_no_depth_and_providers_fail)
+{
+    XrSystemEnvironmentDepthPropertiesMETA depth_props = { .type = XR_TYPE_SYSTEM_ENVIRONMENT_DEPTH_PROPERTIES_META };
+    XrSystemProperties                     props       = { .type = XR_TYPE_SYSTEM_PROPERTIES, .next = &depth_props };
+    ASSERT_EQ(xr.xrGetSystemProperties(instance, system, &props), XR_SUCCESS);
+    EXPECT_FALSE(depth_props.supportsEnvironmentDepth);
+    EXPECT_FALSE(depth_props.supportsHandRemoval);
+
+    create_vulkan();
+    create_vulkan_session();
+    const XrEnvironmentDepthProviderCreateInfoMETA info = { .type = XR_TYPE_ENVIRONMENT_DEPTH_PROVIDER_CREATE_INFO_META };
+    EXPECT_EQ(dx.xrCreateEnvironmentDepthProviderMETA(session, &info, &provider), XR_ERROR_FEATURE_UNSUPPORTED);
+    EXPECT_EQ(provider, XR_NULL_HANDLE);
 }
 
 TEST_F(OxrDepthTest, providers_start_stopped_and_toggle_once)

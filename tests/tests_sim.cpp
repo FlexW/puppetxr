@@ -2480,6 +2480,7 @@ TEST(Sim, device_presets_set_the_headset_and_explicit_keys_win)
     EXPECT_EQ(config.view_height, 1760u);
     EXPECT_EQ(config.controller, SIM_Controller::MetaTouchPlus);
     EXPECT_EQ(config.refresh_rates_count, 4u);
+    EXPECT_TRUE(config.supports_environment_depth);
 
     ASSERT_TRUE(sim_apply_device(config, "quest2"));
     EXPECT_STREQ(config.system_name, "Oculus Quest2");
@@ -2487,11 +2488,13 @@ TEST(Sim, device_presets_set_the_headset_and_explicit_keys_win)
     EXPECT_EQ(config.view_width, 1440u);
     EXPECT_EQ(config.view_height, 1584u);
     EXPECT_EQ(config.controller, SIM_Controller::OculusTouch);
+    EXPECT_FALSE(config.supports_environment_depth);
 
     ASSERT_TRUE(sim_apply_device(config, "questpro"));
     EXPECT_STREQ(config.system_name, "Meta Quest Pro");
     EXPECT_EQ(config.controller, SIM_Controller::MetaTouchPro);
     EXPECT_EQ(config.refresh_rates_count, 2u);
+    EXPECT_FALSE(config.supports_environment_depth);
     b8 has_rate = false;
     for (u32 i = 0; i < config.refresh_rates_count; i++)
     {
@@ -2502,6 +2505,7 @@ TEST(Sim, device_presets_set_the_headset_and_explicit_keys_win)
     ASSERT_TRUE(sim_apply_device(config, "quest3s"));
     EXPECT_STREQ(config.system_name, "Meta Quest 3S");
     EXPECT_EQ(config.controller, SIM_Controller::MetaTouchPlus);
+    EXPECT_TRUE(config.supports_environment_depth);
     EXPECT_FALSE(sim_apply_device(config, "quest4"));
     EXPECT_STREQ(config.device, "quest3s") << "an unknown preset changes nothing";
     EXPECT_GE(sim_device_count(), 4u);

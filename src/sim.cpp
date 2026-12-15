@@ -309,6 +309,7 @@ struct SIM_DevicePreset
     const char*    system_name;
     u8             headset_id[16];
     SIM_Controller controller;
+    b8             supports_environment_depth;
     u32            view_width;
     u32            view_height;
     f32            refresh_rates[SIM_MAX_REFRESH_RATES];
@@ -346,10 +347,10 @@ static const SIM_HandAim sim_quest_hand_aim = {
 // System names and XR_META_headset_id ids of Meta's PC runtime; OVRPlugin 207 knows each model
 // by its id (an unknown one is a Quest 2 to it). The field of view stays the config's (docs/config.md)
 static const SIM_DevicePreset sim_device_presets[] = {
-    { .name = "quest3",   .system_name = "Meta Quest 3",   .headset_id = { 0x64, 0x09, 0xe3, 0xb3, 0x50, 0x89, 0x4e, 0xd6, 0x86, 0x8e, 0xaa, 0xed, 0x82, 0xda, 0x36, 0x76 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1680, .view_height = 1760, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
-    { .name = "quest3s",  .system_name = "Meta Quest 3S",  .headset_id = { 0x8c, 0x2e, 0xc4, 0x47, 0xac, 0x73, 0x41, 0x9f, 0x90, 0x96, 0x36, 0xa7, 0x72, 0x33, 0x78, 0x62 }, .controller = SIM_Controller::MetaTouchPlus, .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
-    { .name = "quest2",   .system_name = "Oculus Quest2",  .headset_id = { 0x52, 0x50, 0x78, 0xa5, 0x5a, 0xab, 0x4d, 0xc9, 0xb8, 0x02, 0x1e, 0xbd, 0x6c, 0x7c, 0xff, 0xf4 }, .controller = SIM_Controller::OculusTouch,   .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
-    { .name = "questpro", .system_name = "Meta Quest Pro", .headset_id = { 0x99, 0x09, 0x86, 0xc7, 0x9b, 0xad, 0x47, 0x5f, 0x89, 0x83, 0xc1, 0xc7, 0xbd, 0x49, 0xad, 0x51 }, .controller = SIM_Controller::MetaTouchPro,  .view_width = 1800, .view_height = 1920, .refresh_rates = { 72.0f, 90.0f },                .refresh_rates_count = 2, .hand_aim = sim_quest_hand_aim },
+    { .name = "quest3",   .system_name = "Meta Quest 3",   .headset_id = { 0x64, 0x09, 0xe3, 0xb3, 0x50, 0x89, 0x4e, 0xd6, 0x86, 0x8e, 0xaa, 0xed, 0x82, 0xda, 0x36, 0x76 }, .controller = SIM_Controller::MetaTouchPlus, .supports_environment_depth = true,  .view_width = 1680, .view_height = 1760, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "quest3s",  .system_name = "Meta Quest 3S",  .headset_id = { 0x8c, 0x2e, 0xc4, 0x47, 0xac, 0x73, 0x41, 0x9f, 0x90, 0x96, 0x36, 0xa7, 0x72, 0x33, 0x78, 0x62 }, .controller = SIM_Controller::MetaTouchPlus, .supports_environment_depth = true,  .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "quest2",   .system_name = "Oculus Quest2",  .headset_id = { 0x52, 0x50, 0x78, 0xa5, 0x5a, 0xab, 0x4d, 0xc9, 0xb8, 0x02, 0x1e, 0xbd, 0x6c, 0x7c, 0xff, 0xf4 }, .controller = SIM_Controller::OculusTouch,   .supports_environment_depth = false, .view_width = 1440, .view_height = 1584, .refresh_rates = { 72.0f, 80.0f, 90.0f, 120.0f }, .refresh_rates_count = 4, .hand_aim = sim_quest_hand_aim },
+    { .name = "questpro", .system_name = "Meta Quest Pro", .headset_id = { 0x99, 0x09, 0x86, 0xc7, 0x9b, 0xad, 0x47, 0x5f, 0x89, 0x83, 0xc1, 0xc7, 0xbd, 0x49, 0xad, 0x51 }, .controller = SIM_Controller::MetaTouchPro,  .supports_environment_depth = false, .view_width = 1800, .view_height = 1920, .refresh_rates = { 72.0f, 90.0f },                .refresh_rates_count = 2, .hand_aim = sim_quest_hand_aim },
 };
 
 // Meta's USB vendor id, which its runtime reports for every headset
@@ -4270,8 +4271,9 @@ b8 sim_apply_device (SIM_Config& config, const char* name)
         config.view_width  = preset.view_width;
         config.view_height = preset.view_height;
         memory_copy(config.refresh_rates, preset.refresh_rates, sizeof(config.refresh_rates));
-        config.refresh_rates_count = preset.refresh_rates_count;
-        config.hand_aim            = preset.hand_aim;
+        config.refresh_rates_count        = preset.refresh_rates_count;
+        config.hand_aim                   = preset.hand_aim;
+        config.supports_environment_depth = preset.supports_environment_depth;
         return true;
     }
     return false;
