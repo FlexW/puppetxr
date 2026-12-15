@@ -4831,6 +4831,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateInstance (const XrInstanceCrea
         LOG_ERROR("XR_EXT_spatial_marker_tracking needs XR_EXT_spatial_entity");
         return XR_ERROR_EXTENSION_DEPENDENCY_NOT_ENABLED;
     }
+    if (ext.EXT_spatial_anchor && !ext.EXT_spatial_entity)
+    {
+        LOG_ERROR("XR_EXT_spatial_anchor needs XR_EXT_spatial_entity");
+        return XR_ERROR_EXTENSION_DEPENDENCY_NOT_ENABLED;
+    }
     if (ext.EXT_interaction_render_model && !ext.EXT_render_model)
     {
         LOG_ERROR("XR_EXT_interaction_render_model needs XR_EXT_render_model");
@@ -13062,7 +13067,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateKeyboardSpaceFB (XrSession ses
 }
 
 //
-// Spatial entities: XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking on QR code props
+// Spatial entities: XR_EXT_spatial_entity, XR_EXT_spatial_marker_tracking on QR code props,
+// XR_EXT_spatial_anchor
 //
 
 // A QR code is found while either eye sees it, it faces the head and it is no further away than
@@ -13072,7 +13078,15 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateKeyboardSpaceFB (XrSession ses
 
 static b8 spatial_capability_supported (const OXR_Instance* inst, XrSpatialCapabilityEXT capability)
 {
-    return inst && inst->ext.EXT_spatial_marker_tracking && capability == XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT;
+    switch (capability)
+    {
+    case XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT:
+        return inst && inst->ext.EXT_spatial_marker_tracking;
+    case XR_SPATIAL_CAPABILITY_ANCHOR_EXT:
+        return inst && inst->ext.EXT_spatial_anchor;
+    default:
+        return false;
+    }
 }
 
 static u32 spatial_component_bit (XrSpatialComponentTypeEXT type)
@@ -13083,9 +13097,44 @@ static u32 spatial_component_bit (XrSpatialComponentTypeEXT type)
         return 1u << (u32)OXR_SpatialComponent::Bounded2D;
     case XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT:
         return 1u << (u32)OXR_SpatialComponent::Marker;
+    case XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT:
+        return 1u << (u32)OXR_SpatialComponent::Anchor;
     default:
         return 0;
     }
+}
+
+// Spec: the guaranteed components of a supported capability's entities, all it has
+static u32 capability_component_types (XrSpatialCapabilityEXT capability, const XrSpatialComponentTypeEXT*& out_types)
+{
+    static const XrSpatialComponentTypeEXT marker[] = { XR_SPATIAL_COMPONENT_TYPE_BOUNDED_2D_EXT, XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT };
+    static const XrSpatialComponentTypeEXT anchor[] = { XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT };
+    if (capability == XR_SPATIAL_CAPABILITY_ANCHOR_EXT)
+    {
+        out_types = anchor;
+        return ARRAY_SIZE(anchor);
+    }
+    out_types = marker;
+    return ARRAY_SIZE(marker);
+}
+
+static u32 capability_components (XrSpatialCapabilityEXT capability)
+{
+    const XrSpatialComponentTypeEXT* types = nullptr;
+    const u32                        count = capability_component_types(capability, types);
+    u32                              bits  = 0;
+    for (u32 i = 0; i < count; i++)
+    {
+        bits |= spatial_component_bit(types[i]);
+    }
+    return bits;
+}
+
+// The enabled components an entity of the context has
+static u32 context_entity_components (const OXR_SpatialContext& context, const OXR_ContextEntity& entity)
+{
+    const XrSpatialCapabilityEXT capability = entity.kind == OXR_SpatialEntityKind::Anchor ? XR_SPATIAL_CAPABILITY_ANCHOR_EXT : XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT;
+    return capability_components(capability) & context.components;
 }
 
 // Spec: discovery and update snapshots refuse components the context did not enable; none means all
@@ -13143,9 +13192,9 @@ static b8 marker_in_view (const SIM_Sim* sim, const SIM_Sample& sample, const SI
 
 static b8 marker_known (const OXR_SpatialContext& context, u32 prop)
 {
-    for (u32 i = 0; i < context.markers_count; i++)
+    for (u32 i = 0; i < context.entities_count; i++)
     {
-        if (context.markers[i].prop == prop)
+        if (context.entities[i].kind == OXR_SpatialEntityKind::Marker && context.entities[i].prop == prop)
         {
             return true;
         }
@@ -13153,13 +13202,13 @@ static b8 marker_known (const OXR_SpatialContext& context, u32 prop)
     return false;
 }
 
-static OXR_SpatialMarker* find_marker (OXR_SpatialContext& context, u64 id)
+static OXR_ContextEntity* find_context_entity (OXR_SpatialContext& context, u64 id)
 {
-    for (u32 i = 0; i < context.markers_count; i++)
+    for (u32 i = 0; i < context.entities_count; i++)
     {
-        if (context.markers[i].id == id)
+        if (context.entities[i].id == id)
         {
-            return &context.markers[i];
+            return &context.entities[i];
         }
     }
     return nullptr;
@@ -13170,9 +13219,9 @@ static b8 visit_new_markers (OXR_Session* session, OXR_SpatialContext& context, 
 {
     const SIM_Sim*  sim   = runtime()->sim;
     const SIM_Prop* props = nullptr;
-    const u32       count = sim_props(sim, props);
+    const u32       count = context.markers ? sim_props(sim, props) : 0;
     b8              found = false;
-    for (u32 i = 0; i < count && context.markers_count < OXR_MAX_SPATIAL_ENTITIES; i++)
+    for (u32 i = 0; i < count && context.entities_count < OXR_MAX_SPATIAL_ENTITIES; i++)
     {
         const SIM_Prop& prop = props[i];
         if (prop.kind != SIM_PropKind::QrCode || marker_known(context, prop.id) || !marker_in_view(sim, sample, prop, sim_prop_pose(prop, sample.time)))
@@ -13184,7 +13233,7 @@ static b8 visit_new_markers (OXR_Session* session, OXR_SpatialContext& context, 
         {
             break;
         }
-        context.markers[context.markers_count++] = { .id = ++session->spatial_entity_ids, .prop = prop.id };
+        context.entities[context.entities_count++] = { .id = ++session->spatial_entity_ids, .kind = OXR_SpatialEntityKind::Marker, .prop = prop.id };
     }
     return found;
 }
@@ -13243,14 +13292,21 @@ static u64 spatial_text_buffer (OXR_Session* session, const char* text)
     return session->spatial_texts.length;
 }
 
-// Spec: tracking pauses while a code is out of view and stops for good once it is gone
-static OXR_SnapshotEntity snapshot_entity (OXR_Session* session, const OXR_SpatialContext& context, OXR_SpatialMarker& marker, const SIM_Sample& sample, const OXR_Located& base, u32 components)
+// Spec: tracking pauses while a code is out of view and stops for good once it is gone; anchors
+// are tracked wherever they are, as the simulator never loses tracking
+static OXR_SnapshotEntity snapshot_entity (OXR_Session* session, const OXR_SpatialContext& context, OXR_ContextEntity& source, const SIM_Sample& sample, const OXR_Located& base, u32 components)
 {
-    OXR_SnapshotEntity entity = { .id = marker.id, .state = XR_SPATIAL_ENTITY_TRACKING_STATE_STOPPED_EXT, .components = components };
-    const SIM_Sim*     sim    = runtime()->sim;
-    const SIM_Prop*    prop   = find_prop(sim, marker.prop);
-    marker.stopped            = marker.stopped || !prop || prop->kind != SIM_PropKind::QrCode;
-    if (marker.stopped)
+    OXR_SnapshotEntity entity = { .id = source.id, .state = XR_SPATIAL_ENTITY_TRACKING_STATE_STOPPED_EXT, .components = components & context_entity_components(context, source) };
+    if (source.kind == OXR_SpatialEntityKind::Anchor)
+    {
+        entity.state  = base.valid ? XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT : XR_SPATIAL_ENTITY_TRACKING_STATE_PAUSED_EXT;
+        entity.center = base.valid ? zm::pose_relative(base.pose, source.pose) : Pose{};
+        return entity;
+    }
+    const SIM_Sim*  sim  = runtime()->sim;
+    const SIM_Prop* prop = find_prop(sim, source.prop);
+    source.stopped       = source.stopped || !prop || prop->kind != SIM_PropKind::QrCode;
+    if (source.stopped)
     {
         return entity;
     }
@@ -13334,16 +13390,22 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEnumerateSpatialCapabilitiesEXT (XrI
     {
         return XR_ERROR_SYSTEM_INVALID;
     }
-    const u32      count  = inst->ext.EXT_spatial_marker_tracking ? 1 : 0;
+    XrSpatialCapabilityEXT supported[2] = {};
+    u32                    count        = 0;
+    if (inst->ext.EXT_spatial_marker_tracking)
+    {
+        supported[count++] = XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT;
+    }
+    if (inst->ext.EXT_spatial_anchor)
+    {
+        supported[count++] = XR_SPATIAL_CAPABILITY_ANCHOR_EXT;
+    }
     const XrResult result = oxr_two_call(capacity, count_output, capabilities, count);
     if (result != XR_SUCCESS || capacity == 0)
     {
         return result;
     }
-    if (count > 0)
-    {
-        capabilities[0] = XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT;
-    }
+    memory_copy(capabilities, supported, count * sizeof(supported[0]));
     return XR_SUCCESS;
 }
 
@@ -13360,13 +13422,14 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEnumerateSpatialCapabilityComponentT
     {
         return XR_ERROR_SPATIAL_CAPABILITY_UNSUPPORTED_EXT;
     }
-    static const XrSpatialComponentTypeEXT types[] = { XR_SPATIAL_COMPONENT_TYPE_BOUNDED_2D_EXT, XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT };
-    const XrResult result = oxr_two_call(components->componentTypeCapacityInput, &components->componentTypeCountOutput, components->componentTypes, ARRAY_SIZE(types));
+    const XrSpatialComponentTypeEXT* types  = nullptr;
+    const u32                        count  = capability_component_types(capability, types);
+    const XrResult                   result = oxr_two_call(components->componentTypeCapacityInput, &components->componentTypeCountOutput, components->componentTypes, count);
     if (result != XR_SUCCESS || components->componentTypeCapacityInput == 0)
     {
         return result;
     }
-    memory_copy(components->componentTypes, types, sizeof(types));
+    memory_copy(components->componentTypes, types, count * sizeof(types[0]));
     return XR_SUCCESS;
 }
 
@@ -13382,13 +13445,15 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEnumerateSpatialCapabilityFeaturesEX
     {
         return XR_ERROR_SPATIAL_CAPABILITY_UNSUPPORTED_EXT;
     }
+    // Anchors have no features
     static const XrSpatialCapabilityFeatureEXT supported[] = { XR_SPATIAL_CAPABILITY_FEATURE_MARKER_TRACKING_FIXED_SIZE_MARKERS_EXT, XR_SPATIAL_CAPABILITY_FEATURE_MARKER_TRACKING_STATIC_MARKERS_EXT };
-    const XrResult result = oxr_two_call(capacity, count_output, features, ARRAY_SIZE(supported));
+    const u32      count  = capability == XR_SPATIAL_CAPABILITY_ANCHOR_EXT ? 0 : ARRAY_SIZE(supported);
+    const XrResult result = oxr_two_call(capacity, count_output, features, count);
     if (result != XR_SUCCESS || capacity == 0)
     {
         return result;
     }
-    memory_copy(features, supported, sizeof(supported));
+    memory_copy(features, supported, count * sizeof(supported[0]));
     return XR_SUCCESS;
 }
 
@@ -13414,7 +13479,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialContextAsyncEXT (XrSess
         {
             return XR_ERROR_SPATIAL_CAPABILITY_UNSUPPORTED_EXT;
         }
-        OXR_CHECK(config->type == XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_QR_CODE_EXT);
+        const b8 anchor = config->capability == XR_SPATIAL_CAPABILITY_ANCHOR_EXT;
+        OXR_CHECK(config->type == (anchor ? XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_ANCHOR_EXT : XR_TYPE_SPATIAL_CAPABILITY_CONFIGURATION_QR_CODE_EXT));
         if (config->enabledComponentCount == 0)
         {
             return XR_ERROR_SPATIAL_CAPABILITY_CONFIGURATION_INVALID_EXT;
@@ -13423,7 +13489,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialContextAsyncEXT (XrSess
         for (u32 j = 0; j < config->enabledComponentCount; j++)
         {
             const u32 bit = spatial_component_bit(config->enabledComponents[j]);
-            if (!bit)
+            if (!(bit & capability_components(config->capability)))
             {
                 return XR_ERROR_SPATIAL_COMPONENT_UNSUPPORTED_FOR_CAPABILITY_EXT;
             }
@@ -13436,8 +13502,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialContextAsyncEXT (XrSess
                 return XR_ERROR_SPATIAL_CAPABILITY_CONFIGURATION_INVALID_EXT;
             }
         }
+        context.anchors = context.anchors || anchor;
+        context.markers = context.markers || !anchor;
         // Static markers change nothing: simulated codes are found every frame anyway
-        for (const XrBaseInStructure* next = (const XrBaseInStructure*)config->next; next; next = next->next)
+        for (const XrBaseInStructure* next = (const XrBaseInStructure*)(anchor ? nullptr : config->next); next; next = next->next)
         {
             if (next->type == XR_TYPE_SPATIAL_MARKER_SIZE_EXT)
             {
@@ -13558,17 +13626,19 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialDiscoverySnapshotComple
     {
         return XR_ERROR_FUTURE_INVALID_EXT;
     }
-    const u32                             components = future->components ? future->components : target->components;
+    const u32                             asked      = future->components;
+    const u32                             components = asked ? asked : target->components;
     const XrSpatialEntityTrackingStateEXT filter     = future->tracking_filter;
     rt->futures.remove(future_handle(info->future));
 
+    // Spec: with components asked for, entities having at least one of them
     visit_new_markers(sess, *target, sample, true);
     target->recommended = false;
     OXR_SpatialSnapshot snapshot = { .context = handle };
-    for (u32 i = 0; i < target->markers_count; i++)
+    for (u32 i = 0; i < target->entities_count; i++)
     {
-        const OXR_SnapshotEntity entity = snapshot_entity(sess, *target, target->markers[i], sample, base, components);
-        if ((u32)filter == 0 || entity.state == filter)
+        const OXR_SnapshotEntity entity = snapshot_entity(sess, *target, target->entities[i], sample, base, components);
+        if (((u32)filter == 0 || entity.state == filter) && (!asked || entity.components))
         {
             snapshot.entities[snapshot.entities_count++] = entity;
         }
@@ -13624,11 +13694,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialUpdateSnapshotEXT (XrSp
         {
             duplicate = duplicate || snapshot.entities[j].id == id;
         }
-        OXR_SpatialMarker* marker = find_marker(*target, id);
-        ASSERT(marker);
-        if (!duplicate && marker)
+        OXR_ContextEntity* found = find_context_entity(*target, id);
+        ASSERT(found);
+        if (!duplicate && found)
         {
-            snapshot.entities[snapshot.entities_count++] = snapshot_entity(sess, *target, *marker, sample, base, components ? components : target->components);
+            snapshot.entities[snapshot.entities_count++] = snapshot_entity(sess, *target, *found, sample, base, components ? components : target->components);
         }
     }
     *out_snapshot = (XrSpatialSnapshotEXT)(uintptr_t)spatial_snapshot_xr(rt->spatial_snapshots.add(snapshot));
@@ -13673,6 +13743,8 @@ static XrSpatialComponentTypeEXT list_component (XrStructureType type)
         return XR_SPATIAL_COMPONENT_TYPE_MESH_3D_EXT;
     case XR_TYPE_SPATIAL_COMPONENT_MARKER_LIST_EXT:
         return XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT;
+    case XR_TYPE_SPATIAL_COMPONENT_ANCHOR_LIST_EXT:
+        return XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT;
     default:
         return XR_SPATIAL_COMPONENT_TYPE_MAX_ENUM_EXT;
     }
@@ -13750,6 +13822,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrQuerySpatialComponentDataEXT (XrSpat
     OXR_CHECK(result->entityStateCapacityInput == 0 || result->entityStates);
     XrSpatialComponentBounded2DListEXT* bounds  = nullptr;
     XrSpatialComponentMarkerListEXT*    markers = nullptr;
+    XrSpatialComponentAnchorListEXT*    anchors = nullptr;
     for (XrBaseOutStructure* next = (XrBaseOutStructure*)result->next; next; next = next->next)
     {
         if (list_component(next->type) == XR_SPATIAL_COMPONENT_TYPE_MAX_ENUM_EXT)
@@ -13764,6 +13837,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrQuerySpatialComponentDataEXT (XrSpat
         OXR_CHECK(count == 0 || list->data);
         bounds  = next->type == XR_TYPE_SPATIAL_COMPONENT_BOUNDED_2D_LIST_EXT ? (XrSpatialComponentBounded2DListEXT*)next : bounds;
         markers = next->type == XR_TYPE_SPATIAL_COMPONENT_MARKER_LIST_EXT ? (XrSpatialComponentMarkerListEXT*)next : markers;
+        anchors = next->type == XR_TYPE_SPATIAL_COMPONENT_ANCHOR_LIST_EXT ? (XrSpatialComponentAnchorListEXT*)next : anchors;
     }
 
     // Spec: data of entities not tracked stays as the app left it
@@ -13789,6 +13863,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrQuerySpatialComponentDataEXT (XrSpat
         if (markers && (entity.components & spatial_component_bit(XR_SPATIAL_COMPONENT_TYPE_MARKER_EXT)))
         {
             markers->markers[i] = { .capability = XR_SPATIAL_CAPABILITY_MARKER_TRACKING_QR_CODE_EXT, .markerId = 0, .data = { .bufferId = entity.buffer, .bufferType = entity.buffer_type } };
+        }
+        if (anchors && (entity.components & spatial_component_bit(XR_SPATIAL_COMPONENT_TYPE_ANCHOR_EXT)))
+        {
+            anchors->locations[i] = pose_to_xr(entity.center);
         }
     }
     return XR_SUCCESS;
@@ -13924,7 +14002,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialEntityFromIdEXT (XrSpat
     }
     OXR_CHECK_TYPE(info, XR_TYPE_SPATIAL_ENTITY_FROM_ID_CREATE_INFO_EXT);
     OXR_CHECK(out_entity);
-    if (info->entityId == XR_NULL_SPATIAL_ENTITY_ID_EXT || !find_marker(*target, info->entityId))
+    if (info->entityId == XR_NULL_SPATIAL_ENTITY_ID_EXT || !find_context_entity(*target, info->entityId))
     {
         return XR_ERROR_SPATIAL_ENTITY_ID_INVALID_EXT;
     }
@@ -13935,12 +14013,84 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialEntityFromIdEXT (XrSpat
 
 static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrDestroySpatialEntityEXT (XrSpatialEntityEXT entity)
 {
-    const OXR_Lock lock(__func__);
-    if (!find_spatial_entity(entity))
+    const OXR_Lock           lock(__func__);
+    OXR_Runtime*             rt     = runtime();
+    const OXR_SpatialEntity* target = find_spatial_entity(entity);
+    if (!target)
     {
         return XR_ERROR_HANDLE_INVALID;
     }
-    runtime()->spatial_entities.remove(spatial_entity_handle(entity));
+    const OXR_SpatialEntity destroyed = *target;
+    rt->spatial_entities.remove(spatial_entity_handle(entity));
+
+    // Spec XR_EXT_spatial_anchor: the anchor lives until its handle is destroyed; with more
+    // handles from its id, until the last of them is
+    for (const OXR_SpatialEntity& other : rt->spatial_entities)
+    {
+        if (other.context == destroyed.context && other.id == destroyed.id)
+        {
+            return XR_SUCCESS;
+        }
+    }
+    OXR_SpatialContext* context = rt->spatial_contexts.try_get(destroyed.context);
+    ASSERT(context);
+    for (u32 i = 0; context && i < context->entities_count; i++)
+    {
+        if (context->entities[i].id == destroyed.id && context->entities[i].kind == OXR_SpatialEntityKind::Anchor)
+        {
+            memory_move(&context->entities[i], &context->entities[i + 1], (context->entities_count - i - 1) * sizeof(context->entities[0]));
+            context->entities_count--;
+            break;
+        }
+    }
+    return XR_SUCCESS;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateSpatialAnchorEXT (XrSpatialContextEXT context, const XrSpatialAnchorCreateInfoEXT* info, XrSpatialEntityIdEXT* out_id, XrSpatialEntityEXT* out_entity)
+{
+    const OXR_Lock      lock(__func__);
+    OXR_Runtime*        rt     = runtime();
+    OXR_SpatialContext* target = find_spatial_context(context);
+    OXR_Session*        sess   = target ? rt->sessions.try_get(target->session) : nullptr;
+    if (!sess)
+    {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    OXR_CHECK_TYPE(info, XR_TYPE_SPATIAL_ANCHOR_CREATE_INFO_EXT);
+    OXR_CHECK(out_id && out_entity);
+    if (!oxr_find_space(info->baseSpace))
+    {
+        return XR_ERROR_HANDLE_INVALID;
+    }
+    if (!target->anchors)
+    {
+        OXR_FAIL("a context without XR_SPATIAL_CAPABILITY_ANCHOR_EXT");
+    }
+    OXR_Located    base   = {};
+    SIM_Sample     sample = {};
+    const XrResult result = spatial_base(*target, info->baseSpace, info->time, base, sample);
+    if (result != XR_SUCCESS)
+    {
+        return result;
+    }
+    if (!xr_pose_valid(info->pose))
+    {
+        return XR_ERROR_POSE_INVALID;
+    }
+    if (!base.valid)
+    {
+        OXR_LOG_ONCE(LOG_WARNING, "xrCreateSpatialAnchorEXT: the base space cannot be located at the time, no anchor");
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
+    if (target->entities_count >= OXR_MAX_SPATIAL_ENTITIES)
+    {
+        return XR_ERROR_LIMIT_REACHED;
+    }
+    const OXR_ContextEntity anchor = { .id = ++sess->spatial_entity_ids, .kind = OXR_SpatialEntityKind::Anchor, .pose = zm::pose_mul(base.pose, pose_from_xr(info->pose)) };
+    target->entities[target->entities_count++] = anchor;
+    const OXR_SpatialEntity entity = { .context = spatial_context_handle(context), .id = anchor.id };
+    *out_id     = anchor.id;
+    *out_entity = (XrSpatialEntityEXT)(uintptr_t)spatial_entity_xr(rt->spatial_entities.add(entity));
     return XR_SUCCESS;
 }
 
@@ -16500,6 +16650,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrSetTilePropertiesHintMETA (XrSession
     X(xrGetSpatialBufferFloatEXT,                inst && inst->ext.EXT_spatial_entity) \
     X(xrGetSpatialBufferVector2fEXT,             inst && inst->ext.EXT_spatial_entity) \
     X(xrGetSpatialBufferVector3fEXT,             inst && inst->ext.EXT_spatial_entity) \
+    X(xrCreateSpatialAnchorEXT,                  inst && inst->ext.EXT_spatial_anchor) \
     X(xrCreateRenderModelEXT,                    inst && inst->ext.EXT_render_model) \
     X(xrDestroyRenderModelEXT,                   inst && inst->ext.EXT_render_model) \
     X(xrGetRenderModelPropertiesEXT,             inst && inst->ext.EXT_render_model) \

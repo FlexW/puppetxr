@@ -95,7 +95,7 @@ Totals: 99 done, 1 partial, 147 no, 16 n/a; effort S 105, M 88, L 43, XL 8, plat
 | `XR_EXT_hand_interaction` | done | M | `ext/hand_interaction_ext` on tracked hands (pinch and grasp from trigger and squeeze); pinch, poke and palm poses on the controller profiles too |
 | `XR_EXT_haptic_parametric` | done | M | amplitude and frequency curves sampled at sim time, streams of frames; also the `XR_EXTX1_haptic_parametric` preview; transients ignored; a rejected last frame still ends its stream (the CTS relies on it) |
 | `XR_EXT_interaction_render_model` | done | M | a model per hand holding a controller with bound actions, listed at `xrSyncActions` with a change event; new ids for another controller; subaction and top-level paths of its hand; docs/openxr.md "Render models" |
-| `XR_EXT_spatial_anchor` | no | M | on EXT_spatial_entity |
+| `XR_EXT_spatial_anchor` | done | M | anchors fixed to the room, located through update snapshots and discoverable in their context; an anchor lives until its context or the last handle naming it is destroyed; no persistence (XR_EXT_spatial_persistence); docs/openxr.md "Spatial entity contexts" |
 | `XR_EXT_spatial_container_self_rendering` | no | M | on EXT_spatial_container |
 | `XR_EXT_spatial_entity_archetypes` | no | M | on EXT_spatial_entity |
 | `XR_EXT_spatial_persistence` | no | M | persist entity ids in a local store |
@@ -109,7 +109,7 @@ Totals: 99 done, 1 partial, 147 no, 16 n/a; effort S 105, M 88, L 43, XL 8, plat
 | `XR_EXT_spatial_mesh_tracking` | no | L | meshes of the world model |
 | `XR_EXT_spatial_object_tracking` | no | L | objects of the world model |
 | `XR_EXT_spatial_plane_tracking` | no | L | planes of the world model |
-| `XR_EXT_spatial_entity` | done | XL | contexts, discovery and update snapshots, entities from ids, string and uint8 buffers, discovery recommendations; the only capability comes from XR_EXT_spatial_marker_tracking; docs/openxr.md "Spatial entity contexts" |
+| `XR_EXT_spatial_entity` | done | XL | contexts, discovery and update snapshots, entities from ids, string and uint8 buffers, discovery recommendations; the capabilities come from XR_EXT_spatial_marker_tracking and XR_EXT_spatial_anchor; docs/openxr.md "Spatial entity contexts" |
 | `XR_EXT_aosp_hand_tracking_permission` | n/a | platform | Android permission model |
 | `XR_EXT_win32_appcontainer_compatible` | n/a | platform | Windows |
 

@@ -46,7 +46,7 @@ placed at start, the camera offset by how far the anchor moved since) is tested 
 - STAGE, LOCAL, LOCAL_FLOOR and STATIONARY move with `D` (`sim_sample_reference_space_pose`).
   VIEW stays on the head. A thing fixed to the room at `p` in the simulator's frame (the head,
   the hands, props, the body, room entities and the scene mesh, anchors made this session or
-  loaded or shared) is reported in STAGE at `inverse(D) * p`.
+  loaded or shared, `XR_EXT_spatial_anchor` anchors) is reported in STAGE at `inverse(D) * p`.
 - Raycasts, environment depth, passthrough and the composited room are of the physical room around
   the physical head, so drift leaves their images alone; their poses in app spaces move like
   any other. Layers in STAGE or LOCAL move with the drift against passthrough, as on a headset.
