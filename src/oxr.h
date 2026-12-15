@@ -126,6 +126,9 @@ OXR_ControlResult oxr_wipe_anchors      (b8 include_cloud); // the local store, 
 OXR_ControlResult oxr_set_anchor_fault  (OXR_AnchorOp op, i32 result, u32 count);
 // Frames until anchor requests complete, and frames a loaded anchor stays unlocalized
 OXR_ControlResult oxr_set_anchor_timing (u32 latency_frames, u32 localize_frames);
+// The session's anchors lose tracking for the next `frames` frames (locations without valid bits);
+// 0 ends a loss, and a pending localization, at once
+OXR_ControlResult oxr_lose_anchor_tracking (u32 frames);
 // The next `count` calls of op that pass their checks return `result` without doing their work;
 // only errors the spec lists for that function are taken. Count 0 clears the fault.
 OXR_ControlResult oxr_set_frame_fault   (OXR_FrameOp op, i32 result, u32 count);

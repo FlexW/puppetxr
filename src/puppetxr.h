@@ -57,7 +57,7 @@ typedef long long          PUPPETXR_I64;
 extern "C" {
 #endif
 
-#define PUPPETXR_API_VERSION 4
+#define PUPPETXR_API_VERSION 5
 
 #define PUPPETXR_MAKE_VERSION(major, minor, patch) (((PUPPETXR_U32)(major) << 22) | ((PUPPETXR_U32)(minor) << 12) | (PUPPETXR_U32)(patch))
 #define PUPPETXR_VERSION_GET_MAJOR(version)     ((PUPPETXR_U32)(version) >> 22)
@@ -450,6 +450,14 @@ typedef struct PUPPETXR_Api
        and hits it at any distance; a tracked hand aims from the shoulder through the hand, as a
        Quest 3 does (docs/hand-motion.md, Aim), and is held as a person reaching towards the point. */
     PUPPETXR_Result (*point_hand_at)         (PUPPETXR_Device hand, PUPPETXR_U32 view, float u, float v, float distance);
+
+    /* API version 5 */
+
+    /* The session's anchors lose tracking for the next `frames` frames: their locations have no
+       valid bits and XR_EXT_spatial_anchor anchors are paused, then they are where they belong in
+       the room again (docs/anchors.md, Simulated trouble). 0 ends a loss at once.
+       PUPPETXR_ERROR_BUSY while recording or replaying. */
+    PUPPETXR_Result (*lose_anchor_tracking)  (PUPPETXR_U32 frames);
 } PUPPETXR_Api;
 
 /* Fills the lower of `version` and the runtime's PUPPETXR_API_VERSION; version 0 is invalid */

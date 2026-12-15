@@ -117,6 +117,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | `anchors wipe [cloud]` | empty the local store; with `cloud` also the user's cloud anchors |
 | `anchors fault save\|erase\|load\|share <XrResult> [count]` | the next requests (default 1) fail with that negative `XrResult`, e.g. -1000169002 network timeout, -1000169001 localization failed; count 0 clears |
 | `anchors timing <latency> <localize>` | frames until anchor requests complete, frames a loaded anchor stays unlocalized |
+| `anchors lose <frames>` | the session's anchors lose tracking for that many frames (`lose_anchor_tracking`); 0 finds them again |
 | `origin` | where the stage origin lay in the room at instance creation |
 | `drift` | the tracking drift (`get_tracking_drift`, `docs/anchors.md`): `position`, `orientation`, `yaw_degrees` of the tracked STAGE origin in stage space as it was at creation, and its rate `velocity` (m/s) and `yaw_rate` (degrees/s) |
 | `drift <x y z> [yaw]` | move the tracking origin now to that place, metres and degrees about +Y (`set_tracking_drift`); the head, the room and anchors stay, so the app sees them move by the inverse |
@@ -161,7 +162,7 @@ Commands mirror `PUPPETXR_Api` (`docs/control-api.md`), plus `get_haptic` (`devi
 `reset_hands`, `key` (`key`, `down`), `mouse` (`delta`: `[dx, dy]`), `show_ui` (`shown`), `set_lens_mask` (`on`), `ui_click` (`label`), `ui_find` (`label`; replies `x`, `y`, `hovered`, `mouse`), and
 `get_anchors`, `wipe_anchors` (`cloud`), `set_anchor_fault` (`op`: `save`, `erase`, `load`,
 `share`; `result`; `count`), `set_frame_fault` (`op`: `wait`, `begin`, `locate`, `end`; `result`;
-`count`, default 1), `set_anchor_timing` (`latency_frames`, `localize_frames`),
+`count`, default 1), `set_anchor_timing` (`latency_frames`, `localize_frames`), `lose_anchor_tracking` (`frames`),
 `get_origin_offset`, `get_tracking_drift` (replies `position`, `orientation`, `yaw_degrees`, `velocity`,
 `yaw_rate`), `set_tracking_drift` (`position`, then `orientation` or `yaw_degrees`; each optional, none
 removes the drift), `set_tracking_drift_rate` (`velocity`, `yaw_rate`; each optional, default 0),
