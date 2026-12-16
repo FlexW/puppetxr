@@ -138,6 +138,24 @@ returns `XR_ERROR_GRAPHICS_DEVICE_INVALID`. Headless sessions reject swapchain
 creation with `XR_ERROR_FEATURE_UNSUPPORTED`, report no swapchain formats, report
 `shouldRender = false` and reject layers in `xrEndFrame`.
 
+## Focus and user presence
+
+The control API's `set_focus` and `set_user_present` (`docs/control-api.md`), `puppetxrctl focus|presence on|off`
+and "app has focus" and "headset on" in the Simulator panel; `OXR_Runtime::unfocused` and
+`user_absent`, false at each `xrCreateInstance`:
+
+- **Focus** off, as a system menu over the app: at the next `xrWaitFrame` a running session that is
+  not exiting goes FOCUSED to VISIBLE (spec 9.3) and the haptics under way stop. From then on action
+  states are inactive, also before the next sync, and `xrSyncActions` and the haptic functions return
+  `XR_SESSION_NOT_FOCUSED` (spec 11.6). Focus on takes it back to FOCUSED at the next `xrWaitFrame`.
+  A session that synchronizes while focus is off stops at VISIBLE.
+- **Presence** (`XR_EXT_user_presence`): each `xrBeginSession` queues an
+  `XrEventDataUserPresenceChangedEXT` whatever the presence is, as the spec requires, and the
+  `xrWaitFrame` after a change another. A session that is not running gets none. The session state
+  stays as it is: an app that pauses when the headset comes off reads the event.
+- **Recordings** hold neither: both calls return `PUPPETXR_ERROR_BUSY` while recording or replaying,
+  no recording starts without focus or with the headset off, and a replay gives both back.
+
 ## Frame loop
 
 - `xrWaitFrame`: blocks (polling every 100 us with the lock released) while a frame

@@ -23,6 +23,7 @@ config start with **Breaking:**.
 - Fixed: a spatial entity query or discovery that found nothing failed the second of the two retrieve calls with `XR_ERROR_VALIDATION_FAILURE`, as the count call already used up the request; Meta's Core SDK makes both calls, so its empty queries failed where a Quest returns 0 results. Empty requests an app never retrieves are dropped without a warning.
 - Fixed: on Vulkan on Apple silicon (MoltenVK with Metal 3 argument buffers) every texture after a draw's first sampled black: passthrough showed a black room, color maps and LUTs mapped to black, and the passthrough camera image was black.
 - macOS: with KosmicKrisp and MoltenVK both installed, apps that ask the runtime for their Vulkan device get KosmicKrisp, whatever order the loader lists them in; MoltenVK is deprecated by Khronos and stays the driver of Intel Macs and macOS before 26.
+- `XR_EXT_user_presence`, and two control calls (API version 6) for an app that pauses: `set_focus` takes the app's focus as a system menu does and `set_user_present` takes the headset off; `puppetxrctl focus on|off` and `presence on|off`, and two checkboxes in the Simulator panel (`docs/openxr.md`, Focus and user presence).
 
 ## 0.2.0 - 2026-11-26
 

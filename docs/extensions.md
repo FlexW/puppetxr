@@ -26,7 +26,7 @@ Meta's FB and META extensions follow Horizon OS where it differs from the spec t
 seen on a headset; the layer's doc records the difference. Core OpenXR and ratified extensions
 follow the spec.
 
-Totals: 112 done, 1 partial, 136 no, 14 n/a; effort S 106, M 88, L 43, XL 8, platform 18.
+Totals: 113 done, 1 partial, 135 no, 14 n/a; effort S 106, M 88, L 43, XL 8, platform 18.
 
 ## KHR
 
@@ -80,7 +80,7 @@ Totals: 112 done, 1 partial, 136 no, 14 n/a; effort S 106, M 88, L 43, XL 8, pla
 | `XR_EXT_spatial_plane_semantic_label2` | no | S | on EXT_spatial_plane_tracking |
 | `XR_EXT_stationary_reference_space` | done | S | the LOCAL origin at sim creation, never recentered; one constant generation id (no tracking loss); `docs/openxr.md` |
 | `XR_EXT_thermal_query` | no | S | fixed nominal thermal state |
-| `XR_EXT_user_presence` | no | S | presence events, toggled from the UI and the control API |
+| `XR_EXT_user_presence` | done | S | the presence with each `xrBeginSession` and when the UI or the control API (`set_user_present`) takes the headset off or puts it on (`docs/openxr.md`, Focus and user presence) |
 | `XR_EXT_uuid` | done | S | core in 1.1; types only, offered as the render model extensions are used with it |
 | `XR_EXT_view_configuration_depth_range` | no | S | fixed depth range |
 | `XR_EXT_view_configuration_views_change` | no | S | event struct |

@@ -361,6 +361,10 @@ static PUPPETXR_Result api_record_start (const char* path)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    if (!oxr_get_focus() || !oxr_get_user_present())
+    {
+        return PUPPETXR_ERROR_BUSY;
+    }
     return oxr_record_start(path) ? PUPPETXR_SUCCESS : PUPPETXR_ERROR_IO;
 }
 
@@ -1371,6 +1375,16 @@ static PUPPETXR_Result api_get_gesture_state (uint32_t id, int32_t* out_playing,
     return PUPPETXR_SUCCESS;
 }
 
+static PUPPETXR_Result api_set_focus (int32_t focused)
+{
+    return control_result(oxr_set_focus(focused != 0));
+}
+
+static PUPPETXR_Result api_set_user_present (int32_t present)
+{
+    return control_result(oxr_set_user_present(present != 0));
+}
+
 static PUPPETXR_Result api_add_prop (const PUPPETXR_Prop* prop, uint32_t* out_id)
 {
     SIM_Prop sim_prop = {};
@@ -2269,6 +2283,26 @@ static PUPPETXR_Result command_load_model (const JsonValue& request, API_Reply&,
     return api_load_model(name, path);
 }
 
+static PUPPETXR_Result request_flag (const JsonValue& request, const char* key, PUPPETXR_Result (*apply)(int32_t))
+{
+    b8 value = false;
+    if (!json_find_bool(request, key, value))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    return apply(value ? 1 : 0);
+}
+
+static PUPPETXR_Result command_set_focus (const JsonValue& request, API_Reply&, API_Client&)
+{
+    return request_flag(request, "focused", api_set_focus);
+}
+
+static PUPPETXR_Result command_set_user_present (const JsonValue& request, API_Reply&, API_Client&)
+{
+    return request_flag(request, "present", api_set_user_present);
+}
+
 static PUPPETXR_Result command_get_models (const JsonValue&, API_Reply& reply, API_Client&)
 {
     oxr_lock();
@@ -3102,6 +3136,8 @@ const static struct
     { "get_props",       command_get_props },
     { "add_prop",        command_add_prop },
     { "load_model",      command_load_model },
+    { "set_focus",       command_set_focus },
+    { "set_user_present", command_set_user_present },
     { "get_models",      command_get_models },
     { "update_prop",     command_update_prop },
     { "remove_prop",     command_remove_prop },
@@ -3512,6 +3548,8 @@ static usize api_table_size (u32 version)
         return offsetof(PUPPETXR_Api, point_hand_at) + sizeof(void*);
     case 5:
         return offsetof(PUPPETXR_Api, lose_anchor_tracking) + sizeof(void*);
+    case 6:
+        return offsetof(PUPPETXR_Api, set_user_present) + sizeof(void*);
     default:
         return 0;
     }
@@ -3605,6 +3643,8 @@ PUPPETXR_Result puppetxr_get_api (uint32_t version, PUPPETXR_Api* out_api)
         .get_gesture_state        = api_get_gesture_state,
         .point_hand_at            = api_point_hand_at,
         .lose_anchor_tracking     = api_lose_anchor_tracking,
+        .set_focus                = api_set_focus,
+        .set_user_present         = api_set_user_present,
     };
     memory_copy(out_api, &table, api_table_size(filled));
     return PUPPETXR_SUCCESS;

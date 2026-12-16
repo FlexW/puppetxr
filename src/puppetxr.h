@@ -57,7 +57,7 @@ typedef long long          PUPPETXR_I64;
 extern "C" {
 #endif
 
-#define PUPPETXR_API_VERSION 5
+#define PUPPETXR_API_VERSION 6
 
 #define PUPPETXR_MAKE_VERSION(major, minor, patch) (((PUPPETXR_U32)(major) << 22) | ((PUPPETXR_U32)(minor) << 12) | (PUPPETXR_U32)(patch))
 #define PUPPETXR_VERSION_GET_MAJOR(version)     ((PUPPETXR_U32)(version) >> 22)
@@ -458,6 +458,18 @@ typedef struct PUPPETXR_Api
        the room again (docs/anchors.md, Simulated trouble). 0 ends a loss at once.
        PUPPETXR_ERROR_BUSY while recording or replaying. */
     PUPPETXR_Result (*lose_anchor_tracking)  (PUPPETXR_U32 frames);
+
+    /* API version 6 */
+
+    /* Non-zero gives the app its focus back, zero takes it as a system menu does: from the next
+       xrWaitFrame its running sessions are VISIBLE, not FOCUSED, their actions inactive (docs/openxr.md,
+       Focus and user presence). Not recorded: PUPPETXR_ERROR_BUSY while recording or replaying, and
+       record_start returns it without focus or with the headset off. */
+    PUPPETXR_Result (*set_focus)             (PUPPETXR_I32 focused);
+    /* XR_EXT_user_presence: zero takes the headset off, non-zero puts it on; each running session of
+       an app that enabled the extension gets an XrEventDataUserPresenceChangedEXT at the next
+       xrWaitFrame. Present at each instance's start. PUPPETXR_ERROR_BUSY as set_focus. */
+    PUPPETXR_Result (*set_user_present)      (PUPPETXR_I32 present);
 } PUPPETXR_Api;
 
 /* Fills the lower of `version` and the runtime's PUPPETXR_API_VERSION; version 0 is invalid */

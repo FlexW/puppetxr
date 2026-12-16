@@ -2115,6 +2115,37 @@ TEST_F(OxrActionTest, haptics)
     EXPECT_EQ(xr.xrApplyHapticFeedback(session, &info, nullptr), XR_ERROR_VALIDATION_FAILURE);
 }
 
+// Spec 11.6: without focus action states are inactive from the moment it is lost, not from the next
+// sync, and haptics are refused; those under way stop
+TEST_F(OxrActionTest, a_session_without_focus_has_no_input_and_no_haptics)
+{
+    suggest_touch_bindings();
+    attach();
+    begin_session();
+    sim_set_input(oxr_get_sim(), SIM_Device::LeftHand, SIM_Input::TriggerValue, { .value = { 1.0f, 0.0f } });
+    ASSERT_EQ(sync(), XR_SUCCESS);
+    ASSERT_EQ(float_state(trigger, hands[0]).isActive, XR_TRUE);
+    const XrHapticVibration  vibration = { .type = XR_TYPE_HAPTIC_VIBRATION, .duration = 10000000000, .frequency = XR_FREQUENCY_UNSPECIFIED, .amplitude = 0.7f };
+    const XrHapticActionInfo info      = { .type = XR_TYPE_HAPTIC_ACTION_INFO, .action = haptic, .subactionPath = hands[0] };
+    ASSERT_EQ(xr.xrApplyHapticFeedback(session, &info, (const XrHapticBaseHeader*)&vibration), XR_SUCCESS);
+
+    ASSERT_EQ(oxr_set_focus(false), OXR_ControlResult::Ok);
+    frame();
+    EXPECT_FALSE(sim_get_haptic(oxr_get_sim(), SIM_Device::LeftHand, SIM_HapticOutput::Main).active);
+    EXPECT_EQ(float_state(trigger, hands[0]).isActive, XR_FALSE);
+    EXPECT_EQ(float_state(trigger, hands[0]).currentState, 0.0f);
+    EXPECT_EQ(xr.xrApplyHapticFeedback(session, &info, (const XrHapticBaseHeader*)&vibration), XR_SESSION_NOT_FOCUSED);
+    EXPECT_EQ(xr.xrStopHapticFeedback(session, &info), XR_SESSION_NOT_FOCUSED);
+    EXPECT_FALSE(sim_get_haptic(oxr_get_sim(), SIM_Device::LeftHand, SIM_HapticOutput::Main).active);
+    EXPECT_EQ(sync(), XR_SESSION_NOT_FOCUSED);
+
+    ASSERT_EQ(oxr_set_focus(true), OXR_ControlResult::Ok);
+    frame();
+    EXPECT_EQ(sync(), XR_SUCCESS);
+    EXPECT_EQ(float_state(trigger, hands[0]).isActive, XR_TRUE);
+    EXPECT_EQ(float_state(trigger, hands[0]).currentState, 1.0f);
+}
+
 //
 // Vulkan sessions
 //
@@ -6865,6 +6896,22 @@ TEST_F(OxrVulkanTest, graphics_sessions_synchronize_on_the_first_frame)
 
     ASSERT_EQ(xr.xrWaitFrame(session, nullptr, &state), XR_SUCCESS);
     EXPECT_TRUE(state.shouldRender);
+}
+
+// A system menu open since before the app's first frame
+TEST_F(OxrVulkanTest, a_session_that_synchronizes_without_focus_stops_at_visible)
+{
+    create_vulkan();
+    create_vulkan_session();
+    ASSERT_EQ(oxr_set_focus(false), OXR_ControlResult::Ok);
+    const XrSessionBeginInfo begin_info = { .type = XR_TYPE_SESSION_BEGIN_INFO, .primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO };
+    ASSERT_EQ(xr.xrBeginSession(session, &begin_info), XR_SUCCESS);
+    frame();
+    EXPECT_EQ(drain_events(), XR_SESSION_STATE_VISIBLE);
+    EXPECT_TRUE(frame().shouldRender) << "visible sessions render";
+    ASSERT_EQ(oxr_set_focus(true), OXR_ControlResult::Ok);
+    frame();
+    EXPECT_EQ(drain_events(), XR_SESSION_STATE_FOCUSED);
 }
 
 TEST_F(OxrVulkanTest, exit_before_the_first_frame_passes_synchronized)

@@ -1000,6 +1000,42 @@ static void session_set_state (OXR_Session* session, OXR_SessionHandle handle, X
     }
 }
 
+// XR_EXT_user_presence: told with each xrBeginSession and when it changes, to running sessions only
+static void session_tell_presence (OXR_Session* session, OXR_SessionHandle handle)
+{
+    OXR_Instance* instance = session_instance(session);
+    if (!instance || !instance->ext.EXT_user_presence)
+    {
+        return;
+    }
+    session->user_absent_seen = runtime()->user_absent;
+    push_event(instance, { .type = XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT, .session = session_xr(handle), .enabled = !runtime()->user_absent });
+}
+
+// Spec 9.3: a session that loses focus to the system (its menu) goes back to VISIBLE
+static void session_follow_focus (OXR_Session* session, OXR_SessionHandle handle)
+{
+    const OXR_Runtime* rt = runtime();
+    if (!session->running || session->exit_requested)
+    {
+        return;
+    }
+    if (session->state == XR_SESSION_STATE_VISIBLE && !rt->unfocused)
+    {
+        session_set_state(session, handle, XR_SESSION_STATE_FOCUSED);
+    }
+    else if (session->state == XR_SESSION_STATE_FOCUSED && rt->unfocused)
+    {
+        session_set_state(session, handle, XR_SESSION_STATE_VISIBLE);
+        // Spec 11.6: haptics under way stop when the session loses focus
+        for (u32 output = 0; output < (u32)SIM_HapticOutput::Count; output++)
+        {
+            sim_stop_haptic(rt->sim, SIM_Device::LeftHand, (SIM_HapticOutput)output);
+            sim_stop_haptic(rt->sim, SIM_Device::RightHand, (SIM_HapticOutput)output);
+        }
+    }
+}
+
 // Poses
 
 static b8 xr_pose_valid (const XrPosef& pose)
@@ -3127,6 +3163,12 @@ static b8 record_start_locked (OXR_Runtime* rt, const char* path)
         LOG_WARNING("Already recording to %s", rt->record_path);
         return false;
     }
+    // Neither is recorded: the replay would give the app other action states and events
+    if (rt->unfocused || rt->user_absent)
+    {
+        LOG_WARNING("Cannot record while the app has no focus or the headset is off");
+        return false;
+    }
     SIM_Snapshot initial = {};
     sim_capture_snapshot(rt->sim, initial);
     REC_Header header = {};
@@ -3211,6 +3253,8 @@ static void replay_begin_locked (OXR_Runtime* rt, REC_Recording* recording)
     rt->replay_finished         = false;
     rt->replay_divergences      = 0;
     rt->replay_first_divergence = 0;
+    rt->unfocused               = false; // as record_start_locked had them
+    rt->user_absent             = false;
     const REC_Header& header = rec_header(recording);
     sim_set_controller(rt->sim, header.controller);
     sim_set_skeleton_change_period(rt->sim, header.skeleton_change_period_ns);
@@ -4508,6 +4552,46 @@ OXR_ControlResult oxr_load_model (const char* name, const char* path)
     return OXR_ControlResult::Ok;
 }
 
+static OXR_ControlResult set_session_flag_locked (const OXR_Runtime* rt, b8& flag, b8 value)
+{
+    if (!rt->sim)
+    {
+        return OXR_ControlResult::NoInstance;
+    }
+    if (recording_or_replaying(rt))
+    {
+        return OXR_ControlResult::Busy;
+    }
+    flag = value;
+    return OXR_ControlResult::Ok;
+}
+
+OXR_ControlResult oxr_set_focus (b8 focused)
+{
+    const OXR_Lock lock(__func__);
+    OXR_Runtime*   rt = runtime();
+    return set_session_flag_locked(rt, rt->unfocused, !focused);
+}
+
+OXR_ControlResult oxr_set_user_present (b8 present)
+{
+    const OXR_Lock lock(__func__);
+    OXR_Runtime*   rt = runtime();
+    return set_session_flag_locked(rt, rt->user_absent, !present);
+}
+
+b8 oxr_get_focus ()
+{
+    const OXR_Lock lock(__func__);
+    return !runtime()->unfocused;
+}
+
+b8 oxr_get_user_present ()
+{
+    const OXR_Lock lock(__func__);
+    return !runtime()->user_absent;
+}
+
 OXR_ControlResult oxr_wipe_anchors (b8 include_cloud)
 {
     const OXR_Lock lock(__func__);
@@ -5041,6 +5125,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateInstance (const XrInstanceCrea
     rt->clock_anchor_timespec  = os_timespec_ns();
     rt->live_instance  = handle;
     rt->exit_requested = false;
+    rt->unfocused      = false;
+    rt->user_absent    = false;
     if (replay)
     {
         replay_begin_locked(rt, replay);
@@ -5205,6 +5291,14 @@ static XrResult poll_event (XrInstance instance, OXR_Instance* inst, u64 channel
         data->session = e.session;
         data->state   = e.state;
         data->time    = e.time;
+        break;
+    }
+    case XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT:
+    {
+        XrEventDataUserPresenceChangedEXT* data = (XrEventDataUserPresenceChangedEXT*)event;
+        data->type          = e.type;
+        data->session       = e.session;
+        data->isUserPresent = e.enabled ? XR_TRUE : XR_FALSE;
         break;
     }
     case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
@@ -5656,6 +5750,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrGetSystemProperties (XrInstance inst
             break;
         case XR_TYPE_SYSTEM_KEYBOARD_TRACKING_PROPERTIES_FB:
             ((XrSystemKeyboardTrackingPropertiesFB*)next)->supportsKeyboardTracking = inst->ext.FB_keyboard_tracking ? XR_TRUE : XR_FALSE;
+            break;
+        case XR_TYPE_SYSTEM_USER_PRESENCE_PROPERTIES_EXT:
+            ((XrSystemUserPresencePropertiesEXT*)next)->supportsUserPresence = inst->ext.EXT_user_presence ? XR_TRUE : XR_FALSE;
             break;
         case XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT:
             ((XrSystemHandTrackingPropertiesEXT*)next)->supportsHandTracking = inst->ext.EXT_hand_tracking ? XR_TRUE : XR_FALSE;
@@ -6110,12 +6207,16 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrBeginSession (XrSession session, con
         const OXR_SessionHandle handle = session_handle(session);
         session_set_state(sess, handle, XR_SESSION_STATE_SYNCHRONIZED);
         session_set_state(sess, handle, XR_SESSION_STATE_VISIBLE);
-        session_set_state(sess, handle, XR_SESSION_STATE_FOCUSED);
+        if (!runtime()->unfocused)
+        {
+            session_set_state(sess, handle, XR_SESSION_STATE_FOCUSED);
+        }
     }
     else
     {
         sess->synchronize_pending = true;
     }
+    session_tell_presence(sess, session_handle(session));
     return XR_SUCCESS;
 }
 
@@ -6338,6 +6439,8 @@ static UI_Status ui_status_locked (OXR_Runtime* rt)
         .welcome_dismissed = rt->welcome_dismissed,
         .keyboard_context  = keyboard ? keyboard->context : nullptr,
         .lens_mask         = rt->lens_mask,
+        .unfocused         = rt->unfocused,
+        .user_absent       = rt->user_absent,
         .mouse_captured    = rt->mouse_captured,
         .frame_times       = &rt->frame_times,
     };
@@ -6395,6 +6498,14 @@ static void apply_ui_requests_locked (OXR_Runtime* rt, const OXR_Session* sess, 
     if (requests.set_lens_mask)
     {
         set_lens_mask_locked(rt, requests.lens_mask);
+    }
+    if (requests.toggle_focus)
+    {
+        set_session_flag_locked(rt, rt->unfocused, !rt->unfocused);
+    }
+    if (requests.toggle_user_present)
+    {
+        set_session_flag_locked(rt, rt->user_absent, !rt->user_absent);
     }
     if (requests.quit)
     {
@@ -6678,6 +6789,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrWaitFrame (XrSession session, const 
     if (rt->exit_requested && !sess->exit_requested)
     {
         request_exit(sess, handle);
+    }
+    session_follow_focus(sess, handle);
+    if (sess->user_absent_seen != rt->user_absent)
+    {
+        session_tell_presence(sess, handle);
     }
     if (rt->window_closed && !sess->exit_requested)
     {
@@ -7557,7 +7673,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
         const OXR_SessionHandle handle = session_handle(session);
         session_set_state(sess, handle, XR_SESSION_STATE_SYNCHRONIZED);
         session_set_state(sess, handle, XR_SESSION_STATE_VISIBLE);
-        session_set_state(sess, handle, XR_SESSION_STATE_FOCUSED);
+        if (!runtime()->unfocused)
+        {
+            session_set_state(sess, handle, XR_SESSION_STATE_FOCUSED);
+        }
     }
     if (!sess->compositor)
     {
@@ -8740,7 +8859,9 @@ static XrResult get_action_state (XrSession session, const XrActionStateGetInfo*
         return XR_ERROR_ACTIONSET_NOT_ATTACHED;
     }
 
-    out_state = &action->states[index];
+    // Spec 11.6: inactive as soon as the focus is lost, not from the next sync
+    static const OXR_ActionState UNFOCUSED = {};
+    out_state = sess->state == XR_SESSION_STATE_FOCUSED ? &action->states[index] : &UNFOCUSED;
     return XR_SUCCESS;
 }
 
@@ -9085,6 +9206,10 @@ static XrResult haptic_sides (XrSession session, const XrHapticActionInfo* info,
     if (!set || !set->attached || !sess->attached)
     {
         return XR_ERROR_ACTIONSET_NOT_ATTACHED;
+    }
+    if (sess->state != XR_SESSION_STATE_FOCUSED)
+    {
+        return XR_SESSION_NOT_FOCUSED;
     }
     out_action = action;
     out_sides  = sides;
