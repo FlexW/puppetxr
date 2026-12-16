@@ -21,6 +21,7 @@ config start with **Breaking:**.
 - `XR_EXT_spatial_anchor`: anchors fixed to the room in spatial entity contexts, located through update snapshots and found by discovery.
 - The `quest2` and `questpro` presets have no environment depth, as those headsets: `XR_META_environment_depth` is still offered, but the system reports neither environment depth nor hand removal and creating a depth provider fails with `XR_ERROR_FEATURE_UNSUPPORTED`, so apps can test how they cope.
 - Fixed: a spatial entity query or discovery that found nothing failed the second of the two retrieve calls with `XR_ERROR_VALIDATION_FAILURE`, as the count call already used up the request; Meta's Core SDK makes both calls, so its empty queries failed where a Quest returns 0 results. Empty requests an app never retrieves are dropped without a warning.
+- Fixed: on Vulkan on Apple silicon (MoltenVK with Metal 3 argument buffers) every texture after a draw's first sampled black: passthrough showed a black room, color maps and LUTs mapped to black, and the passthrough camera image was black.
 
 ## 0.2.0 - 2026-11-26
 
