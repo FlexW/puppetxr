@@ -1741,6 +1741,14 @@ static void simulator_tab (const UI_Context* ui, SIM_Sim* sim, UI_Requests& requ
         {
             sim_set_clock_mode(sim, fixed ? SIM_ClockMode::FixedStep : SIM_ClockMode::Realtime);
         }
+        ImGui::BeginDisabled(busy);
+        b8 focused = !ui->status.unfocused;
+        requests.toggle_focus |= ImGui::Checkbox("app has focus", &focused);
+        why_disabled(busy, busy_reason);
+        b8 present = !ui->status.user_absent;
+        requests.toggle_user_present |= ImGui::Checkbox("headset on", &present);
+        why_disabled(busy, busy_reason);
+        ImGui::EndDisabled();
         ImGui::BeginDisabled(ui->status.replaying);
         if (ImGui::Button("reset"))
         {

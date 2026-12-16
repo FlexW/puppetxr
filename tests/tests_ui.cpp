@@ -175,6 +175,8 @@ struct UiClicker
     u32            frames = 0;
     b8             controller_requested = false; // a frame asked for another controller type, which the runtime applies
     SIM_Controller requested_controller = {};
+    u32            focus_toggles = 0;
+    u32            presence_toggles = 0;
 
     UiClicker (UiTest& owner, u32 width, u32 height) : test(owner)
     {
@@ -214,6 +216,8 @@ struct UiClicker
             controller_requested = true;
             requested_controller = requests.controller;
         }
+        focus_toggles    += requests.toggle_focus ? 1u : 0u;
+        presence_toggles += requests.toggle_user_present ? 1u : 0u;
         r_wait_idle(test.device);
         frames++;
     }
@@ -962,6 +966,19 @@ TEST_P(UiTest, face_tab_sets_expression_blinks_and_gaze)
     ASSERT_TRUE(clicker.click("reset face"));
     EXPECT_TRUE(sim_get_face(sim).blink);
     EXPECT_EQ(sim_get_face(sim).weights[(u32)SIM_FaceExpression::JawDrop], 0.0f);
+}
+
+TEST_P(UiTest, focus_and_the_headset_are_taken_in_the_simulator_panel)
+{
+    UiClicker clicker(*this, 1280, 900);
+    clicker.frame();
+    clicker.frame();
+    ASSERT_TRUE(clicker.click("app has focus"));
+    EXPECT_EQ(clicker.focus_toggles, 1u);
+    EXPECT_EQ(clicker.presence_toggles, 0u);
+    ASSERT_TRUE(clicker.click("headset on"));
+    EXPECT_EQ(clicker.focus_toggles, 1u);
+    EXPECT_EQ(clicker.presence_toggles, 1u);
 }
 
 // The Gestures tab plays a gesture on the chosen hand and stops it, poses the fingers with sliders

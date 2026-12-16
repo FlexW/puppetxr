@@ -32,6 +32,8 @@ struct UI_Requests
     b8             welcome_at_start;
     b8             set_lens_mask;
     b8             lens_mask;
+    b8             toggle_focus;
+    b8             toggle_user_present;
 };
 
 #define UI_FRAME_TIMES 300 // frames the performance tab graphs, about 3 s at 90 Hz
@@ -82,6 +84,8 @@ struct UI_Status
     b8          welcome_dismissed;    // the user chose not to see it at start
     const char* keyboard_context;     // the end of the app's text before the cursor
     b8          lens_mask;            // drawn and given to the app
+    b8          unfocused;            // oxr_set_focus took the app's focus
+    b8          user_absent;          // oxr_set_user_present took the headset off
     b8          mouse_captured;       // the mirror window holds the mouse
     const UI_FrameTimes* frame_times; // null shows no performance numbers
 };

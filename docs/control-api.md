@@ -64,9 +64,11 @@ if (PUPPETXR_VERSION_GET_MINOR(runtime_version) >= 2) { /* behave differently */
 | `recenter` | moves the LOCAL space to the head, yaw only; sessions get `XrEventDataReferenceSpaceChangePending` |
 | `set_mirror_view` | left eye, right eye or both in the mirror window |
 | `screenshot` | PNG of the last composited frame at native eye resolution |
-| `record_start`, `record_stop` | record from the current state (`docs/recording-format.md`) |
+| `record_start`, `record_stop` | record from the current state (`docs/recording-format.md`); `PUPPETXR_ERROR_BUSY` while the app has no focus or the headset is off, which recordings do not hold |
 | `replay_start`, `replay_stop` | replay a recording made at the same eye resolution and refresh rate |
 | `request_exit` | the session goes to STOPPING at the next frame |
+| `set_focus` | API version 6: zero takes the app's focus as a system menu does, its sessions VISIBLE from the next frame, non-zero gives it back (`docs/openxr.md`, Focus and user presence); `PUPPETXR_ERROR_BUSY` while recording or replaying |
+| `set_user_present` | API version 6: zero takes the headset off, non-zero puts it on: an `XrEventDataUserPresenceChangedEXT` at the next frame to a running session whose app enabled `XR_EXT_user_presence`; `PUPPETXR_ERROR_BUSY` as `set_focus` |
 | `get_controller`, `set_controller` | simulated controller type: Meta Touch Plus (default), Touch Pro, Oculus Touch or KHR simple; `PUPPETXR_ERROR_BUSY` while recording or replaying |
 | `get_room`, `set_room` | the simulated room by name (`docs/world.md`), null or `""` for none; unknown or invalid rooms give `PUPPETXR_ERROR_INVALID_ARGUMENT` and keep the current one; `PUPPETXR_ERROR_BUSY` while recording or replaying. `replay_start` loads the recording's room and fails with `PUPPETXR_ERROR_IO` when it is missing or its files changed |
 | `get_control_mode`, `set_control_mode` | the profiles `body`, `head`, `left` and `right`, which were the control modes; `get_control_mode` gives `PUPPETXR_ERROR_NOT_AVAILABLE` in another profile and `PUPPETXR_Status.control_mode` is -1 there |
@@ -112,7 +114,7 @@ change simulator state return `PUPPETXR_ERROR_REPLAYING`.
 | `PUPPETXR_ERROR_REPLAYING` | a replay owns the simulator state |
 | `PUPPETXR_ERROR_IO` | a file could not be read or written, or a recording does not fit this instance |
 | `PUPPETXR_ERROR_NO_GRAPHICS` | screenshots need a session with a graphics binding |
-| `PUPPETXR_ERROR_BUSY` | the call is not possible while recording or replaying |
+| `PUPPETXR_ERROR_BUSY` | the call is not possible while recording or replaying, or a recording while the app has no focus or the headset is off |
 | `PUPPETXR_ERROR_NOT_AVAILABLE` | the app has nothing of the kind, such as a shown virtual keyboard |
 
 ## Compatibility
