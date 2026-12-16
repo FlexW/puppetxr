@@ -330,7 +330,8 @@ Godot XR demos (`godot-demo-projects` tag 4.7-6ad6167 on the official Godot 4.7.
   `--tolerance 3`; two runs are bit-identical. The 8 `_vk` tests take about 1 minute on 4 threads.
   Meta's samples do not run on Windows yet (TODO step 12).
 - On macOS (`cmake/samples.cmake`) the build downloads the universal macOS build of the same
-  Godot, which carries MoltenVK; the `_vk` tests draw on the Apple GPU, the `_gl` ones do not run
+  Godot, which has MoltenVK linked in and uses no Vulkan loader, so `VK_DRIVER_FILES` and KosmicKrisp
+  do not reach it; the `_vk` tests draw on the Apple GPU, the `_gl` ones do not run
   (no OpenGL, docs/building.md, macOS). Godot keeps its user data in
   `~/Library/Application Support/Godot`. The GPU shades and filters a few steps from the llvmpipe
   references and more at edges, so the macOS `samples` entry passes `--tolerance 16
@@ -349,7 +350,7 @@ them as the Godot demos, plus `-- --puppetxr-automated-tests`.
 
 Core apps (hello_xr of OpenXR-SDK-Source 1.1.63, Monado's openxr-simple-example and xrgears):
 hello_xr needs `Xxf86vm` and `Xrandr` (on macOS nothing; `tests/samples/openxr_sdk/macos.patch`
-lets its `XR_KHR_vulkan_enable` path, which makes its own instance, ask for MoltenVK), the simple example SDL2, xrgears meson, `xxd`,
+lets its `XR_KHR_vulkan_enable` path, which makes its own instance, ask for MoltenVK and enable `VK_KHR_portability_subset` where the driver offers it; it draws on the driver of `PUPPETXR_TEST_VULKAN_DRIVER`), the simple example SDL2, xrgears meson, `xxd`,
 `glslangValidator` and glm; each is skipped when its tools are missing. A test entry with
 `display` runs in the Xvfb display, one with `stdin_open` keeps stdin open until it ends.
 
