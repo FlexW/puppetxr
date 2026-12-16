@@ -20,6 +20,7 @@ config start with **Breaking:**.
 - Fixed: a group query (`XrSpaceGroupUuidFilterInfoMETA` as the query's filter) with an `XrSpaceUuidFilterInfoFB` chained to it returns only those uuids; it returned everything shared with the group, a shared room with all its entities among it.
 - `XR_EXT_spatial_anchor`: anchors fixed to the room in spatial entity contexts, located through update snapshots and found by discovery.
 - The `quest2` and `questpro` presets have no environment depth, as those headsets: `XR_META_environment_depth` is still offered, but the system reports neither environment depth nor hand removal and creating a depth provider fails with `XR_ERROR_FEATURE_UNSUPPORTED`, so apps can test how they cope.
+- Fixed: a spatial entity query or discovery that found nothing failed the second of the two retrieve calls with `XR_ERROR_VALIDATION_FAILURE`, as the count call already used up the request; Meta's Core SDK makes both calls, so its empty queries failed where a Quest returns 0 results. Empty requests an app never retrieves are dropped without a warning.
 
 ## 0.2.0 - 2026-11-26
 
