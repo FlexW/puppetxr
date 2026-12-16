@@ -566,8 +566,10 @@ blender -b --factory-startup --disable-autoexec --python tools/blender/puppetxr_
   needs nothing else since events follow the call order.
 - Query and discovery results are held in `OXR_Runtime::queries` as entity indices and
   become spaces only when retrieved with enough capacity (two-call idiom); a retrieved
-  request is gone. At most `OXR_MAX_QUERIES` unretrieved requests are kept, the oldest is
-  dropped beyond that. A result is the session's live space of its entity, anchor or prop when
+  request is gone. A count call (capacity 0) retrieves nothing, even when the count is 0:
+  Core SDK makes the second call with capacity 0 too. At most `OXR_MAX_QUERIES` unretrieved
+  requests are kept; beyond that the oldest empty one is dropped quietly (apps may skip the
+  second call when the count is 0), else the oldest with a warning. A result is the session's live space of its entity, anchor or prop when
   there is one (`live_space`, matched by kind and UUID), a new space only once the app destroyed
   it: MRUK knows an entity by its handle and queries every second, and a new handle per query made
   its tracked keyboard leave and come back each time.

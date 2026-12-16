@@ -8402,6 +8402,78 @@ TEST_F(OxrSceneTest, space_queries)
     EXPECT_EQ(scene.xrQuerySpacesFB(session, nullptr, &request_id), XR_ERROR_VALIDATION_FAILURE);
 }
 
+// Regression: the count call of a query that found nothing removed the query, so the second of the
+// two calls failed with "no query of this request id". Core SDK makes both calls even when the count
+// is 0 (OVRPlugin.RetrieveSpaceQueryResults), and every empty query failed where Horizon OS returns 0 results.
+TEST_F(OxrSceneTest, an_empty_query_keeps_its_results_for_the_second_call)
+{
+    start();
+    XrUuidEXT                     unknown = { .data = { 0xde, 0xad, 0xbe, 0xef } };
+    const XrSpaceUuidFilterInfoFB filter  = { .type = XR_TYPE_SPACE_UUID_FILTER_INFO_FB, .uuidCount = 1, .uuids = &unknown };
+    const XrSpaceQueryInfoFB      info    = { .type = XR_TYPE_SPACE_QUERY_INFO_FB, .queryAction = XR_SPACE_QUERY_ACTION_LOAD_FB, .maxResultCount = 100, .timeout = XR_INFINITE_DURATION,
+                                              .filter = (const XrSpaceFilterInfoBaseHeaderFB*)&filter };
+    XrAsyncRequestIdFB request_id = 0;
+    ASSERT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_SUCCESS);
+    XrEventDataBuffer event = { .type = XR_TYPE_EVENT_DATA_BUFFER };
+    ASSERT_EQ(xr.xrPollEvent(instance, &event), XR_SUCCESS);
+    ASSERT_EQ(event.type, XR_TYPE_EVENT_DATA_SPACE_QUERY_COMPLETE_FB) << "no results available event for an empty query";
+    EXPECT_EQ(((XrEventDataSpaceQueryCompleteFB*)&event)->requestId, request_id);
+    EXPECT_EQ(((XrEventDataSpaceQueryCompleteFB*)&event)->result, XR_SUCCESS);
+    for (u32 call = 0; call < 2; call++)
+    {
+        XrSpaceQueryResultsFB results = { .type = XR_TYPE_SPACE_QUERY_RESULTS_FB, .resultCountOutput = 7 };
+        EXPECT_EQ(scene.xrRetrieveSpaceQueryResultsFB(session, request_id, &results), XR_SUCCESS) << "call " << call;
+        EXPECT_EQ(results.resultCountOutput, 0u) << "call " << call;
+    }
+
+    const XrSpaceFilterUuidMETA uuids = { .type = XR_TYPE_SPACE_FILTER_UUID_META, .uuidCount = 1, .uuids = &unknown };
+    request_id                        = discover((const XrSpaceFilterBaseHeaderMETA*)&uuids);
+    event                             = { .type = XR_TYPE_EVENT_DATA_BUFFER };
+    ASSERT_EQ(xr.xrPollEvent(instance, &event), XR_SUCCESS);
+    ASSERT_EQ(event.type, XR_TYPE_EVENT_DATA_SPACE_DISCOVERY_COMPLETE_META) << "no results available event for an empty discovery";
+    EXPECT_EQ(((XrEventDataSpaceDiscoveryCompleteMETA*)&event)->requestId, request_id);
+    EXPECT_EQ(((XrEventDataSpaceDiscoveryCompleteMETA*)&event)->result, XR_SUCCESS);
+    for (u32 call = 0; call < 2; call++)
+    {
+        XrSpaceDiscoveryResultsMETA results = { .type = XR_TYPE_SPACE_DISCOVERY_RESULTS_META, .resultCountOutput = 7 };
+        EXPECT_EQ(scene.xrRetrieveSpaceDiscoveryResultsMETA(session, request_id, &results), XR_SUCCESS) << "call " << call;
+        EXPECT_EQ(results.resultCountOutput, 0u) << "call " << call;
+    }
+}
+
+// An app may skip the second call when the count is 0, and dropping an empty query loses nothing
+TEST_F(OxrSceneTest, empty_queries_left_after_the_count_call_are_dropped_quietly)
+{
+    start();
+    const XrUuidEXT             unknown  = { .data = { 0xde, 0xad, 0xbe, 0xef } };
+    const XrSpaceFilterUuidMETA uuids    = { .type = XR_TYPE_SPACE_FILTER_UUID_META, .uuidCount = 1, .uuids = &unknown };
+    const u64                   sequence = os_log_sequence();
+    for (u32 i = 0; i < 100; i++)
+    {
+        const XrAsyncRequestIdFB request_id = discover((const XrSpaceFilterBaseHeaderMETA*)&uuids);
+        XrEventDataBuffer        event      = {};
+        ASSERT_TRUE(wait_event(XR_TYPE_EVENT_DATA_SPACE_DISCOVERY_COMPLETE_META, event));
+        XrSpaceDiscoveryResultsMETA results = { .type = XR_TYPE_SPACE_DISCOVERY_RESULTS_META };
+        ASSERT_EQ(scene.xrRetrieveSpaceDiscoveryResultsMETA(session, request_id, &results), XR_SUCCESS);
+        ASSERT_EQ(results.resultCountOutput, 0u);
+    }
+    EXPECT_EQ(log_lines_since_with(sequence, "never retrieved"), 0u);
+
+    // A query with results is still kept over the empty ones, and warned about when it has to go
+    const XrAsyncRequestIdFB everything = discover(nullptr);
+    XrEventDataBuffer        event      = {};
+    ASSERT_TRUE(wait_event(XR_TYPE_EVENT_DATA_SPACE_DISCOVERY_COMPLETE_META, event));
+    for (u32 i = 0; i < 100; i++)
+    {
+        discover((const XrSpaceFilterBaseHeaderMETA*)&uuids);
+        ASSERT_TRUE(wait_event(XR_TYPE_EVENT_DATA_SPACE_DISCOVERY_COMPLETE_META, event));
+    }
+    XrSpaceDiscoveryResultsMETA results = { .type = XR_TYPE_SPACE_DISCOVERY_RESULTS_META };
+    EXPECT_EQ(scene.xrRetrieveSpaceDiscoveryResultsMETA(session, everything, &results), XR_SUCCESS);
+    EXPECT_EQ(results.resultCountOutput, (u32)TEST_ROOM_ENTITIES);
+    EXPECT_EQ(log_lines_since_with(sequence, "never retrieved"), 0u);
+}
+
 TEST_F(OxrSceneTest, scene_capture_always_succeeds)
 {
     start();

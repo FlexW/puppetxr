@@ -2310,23 +2310,6 @@ static XrResult parse_entity_filter (const XrBaseInStructure* header, XrStructur
     OXR_FAIL("a filter of an unknown type");
 }
 
-static OXR_Query* add_query (OXR_SessionHandle session, u64 request_id, b8 discovery)
-{
-    OXR_Runtime* rt = runtime();
-    if (rt->queries_count == OXR_MAX_QUERIES)
-    {
-        LOG_WARNING("%u spatial entity requests were never retrieved, dropping the oldest", OXR_MAX_QUERIES);
-        rt->queries[0].entities.release();
-        rt->queries[0].props.release();
-        rt->queries[0].anchors.release();
-        memory_move(rt->queries, rt->queries + 1, (OXR_MAX_QUERIES - 1) * sizeof(OXR_Query));
-        rt->queries_count--;
-    }
-    OXR_Query* query = &rt->queries[rt->queries_count++];
-    *query = { .session = session, .request_id = request_id, .discovery = discovery, .world_generation = rt->world_generation };
-    return query;
-}
-
 static void remove_query (u32 index)
 {
     OXR_Runtime* rt = runtime();
@@ -2335,6 +2318,29 @@ static void remove_query (u32 index)
     rt->queries[index].anchors.release();
     memory_move(rt->queries + index, rt->queries + index + 1, (rt->queries_count - index - 1) * sizeof(OXR_Query));
     rt->queries_count--;
+}
+
+static OXR_Query* add_query (OXR_SessionHandle session, u64 request_id, b8 discovery)
+{
+    OXR_Runtime* rt = runtime();
+    if (rt->queries_count == OXR_MAX_QUERIES)
+    {
+        // An app may skip retrieving a query that found nothing, and dropping one loses no results
+        u32 dropped = 0;
+        while (dropped < rt->queries_count && rt->queries[dropped].entities.length + rt->queries[dropped].anchors.length + rt->queries[dropped].props.length > 0)
+        {
+            dropped++;
+        }
+        if (dropped == rt->queries_count)
+        {
+            LOG_WARNING("%u spatial entity requests were never retrieved, dropping the oldest", OXR_MAX_QUERIES);
+            dropped = 0;
+        }
+        remove_query(dropped);
+    }
+    OXR_Query* query = &rt->queries[rt->queries_count++];
+    *query = { .session = session, .request_id = request_id, .discovery = discovery, .world_generation = rt->world_generation };
+    return query;
 }
 
 namespace
@@ -2570,11 +2576,12 @@ static XrResult retrieve_query (OXR_SessionHandle session, u64 request_id, b8 di
         const u32 anchors  = entities + (u32)query.anchors.length;
         const u32 count    = anchors + (u32)query.props.length;
         *count_output      = count;
-        if (capacity == 0 && count > 0)
+        // A count call retrieves nothing, so the app's second call still finds the query, even when it's empty
+        if (capacity == 0)
         {
             return XR_SUCCESS;
         }
-        OXR_CHECK(capacity == 0 || results);
+        OXR_CHECK(results);
         if (capacity < count)
         {
             return XR_ERROR_SIZE_INSUFFICIENT;
