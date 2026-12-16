@@ -1486,6 +1486,11 @@ static PUPPETXR_Result api_set_anchor_timing (uint32_t latency_frames, uint32_t 
     return control_result(oxr_set_anchor_timing(latency_frames, localize_frames));
 }
 
+static PUPPETXR_Result api_lose_anchor_tracking (uint32_t frames)
+{
+    return control_result(oxr_lose_anchor_tracking(frames));
+}
+
 static PUPPETXR_Result api_get_origin_offset (PUPPETXR_Pose* out_room_from_stage)
 {
     if (!out_room_from_stage)
@@ -2972,6 +2977,16 @@ static PUPPETXR_Result command_set_anchor_timing (const JsonValue& request, API_
     return api_set_anchor_timing(latency, localize);
 }
 
+static PUPPETXR_Result command_lose_anchor_tracking (const JsonValue& request, API_Reply&, API_Client&)
+{
+    u32 frames = 0;
+    if (!json_find_uint(request, "frames", frames))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    return api_lose_anchor_tracking(frames);
+}
+
 static PUPPETXR_Result command_get_origin_offset (const JsonValue&, API_Reply& reply, API_Client&)
 {
     PUPPETXR_Pose      pose   = {};
@@ -3132,6 +3147,7 @@ const static struct
     { "set_anchor_fault", command_set_anchor_fault },
     { "set_frame_fault", command_set_frame_fault },
     { "set_anchor_timing", command_set_anchor_timing },
+    { "lose_anchor_tracking", command_lose_anchor_tracking },
     { "get_origin_offset", command_get_origin_offset },
     { "get_tracking_drift", command_get_tracking_drift },
     { "set_tracking_drift", command_set_tracking_drift },
@@ -3494,6 +3510,8 @@ static usize api_table_size (u32 version)
         return offsetof(PUPPETXR_Api, get_gesture_state) + sizeof(void*);
     case 4:
         return offsetof(PUPPETXR_Api, point_hand_at) + sizeof(void*);
+    case 5:
+        return offsetof(PUPPETXR_Api, lose_anchor_tracking) + sizeof(void*);
     default:
         return 0;
     }
@@ -3586,6 +3604,7 @@ PUPPETXR_Result puppetxr_get_api (uint32_t version, PUPPETXR_Api* out_api)
         .stop_gesture             = api_stop_gesture,
         .get_gesture_state        = api_get_gesture_state,
         .point_hand_at            = api_point_hand_at,
+        .lose_anchor_tracking     = api_lose_anchor_tracking,
     };
     memory_copy(out_api, &table, api_table_size(filled));
     return PUPPETXR_SUCCESS;

@@ -165,9 +165,13 @@ they then share anchors with.
 |---|---|---|
 | completion latency in frames | `anchors.latency_frames` | `set_anchor_timing`, `anchors timing` |
 | frames a loaded anchor stays unlocalized (locations without valid bits) | `anchors.localize_frames` | `set_anchor_timing`, `anchors timing` |
+| the session's anchors lose tracking for the next n frames (locations without valid bits, `XR_EXT_spatial_anchor` anchors paused), then are back at their room pose; 0 ends a loss and a pending localization | | `lose_anchor_tracking`, `anchors lose <frames>` |
 | the next n saves, erases, loads or shares fail with a given error | | `set_anchor_fault`, `anchors fault` |
 | wipe the app's local store, optionally its cloud anchors | | `wipe_anchors`, `anchors wipe [cloud]`, UI buttons |
 | list stored anchors | | `get_anchors`, `anchors`; the UI shows the count |
 | hide an extension, e.g. storage, from the app | `disabled_extensions` | `set_disabled_extensions` |
+
+A loss applies to the anchors that exist when it is asked for, not to later ones, and is refused
+while recording or replaying, like the timing.
 
 Completions with latency arrive at the `xrWaitFrame` that many frames later, in request order.

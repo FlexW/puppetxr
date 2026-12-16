@@ -41,7 +41,7 @@ Agents working on this repository: read `AGENTS.md`.
 - Face and eye tracking (Meta's): expressions, visemes, blinks and a gaze the mouse can steer
   (`docs/face-tracking.md`)
 - Simulated rooms with passthrough, passthrough camera images, scene mesh, semantic entities,
-  anchors and raycasts; tracking drift (a step or a steady rate) to test world locking
+  anchors and raycasts; tracking drift (a step or a steady rate) and anchor tracking loss to test world locking
 - Environment depth from a simulated Quest 3 sensor: its rate, latency, view offset and noise,
   measured on the headset, all configurable and deterministic; environment raycasts read the same
   sensor, with the lag, noise, coverage and statuses of a Quest 3's

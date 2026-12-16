@@ -955,11 +955,12 @@ enum class OXR_SpatialEntityKind : u8
 // An entity of a context; its id is the entity id for good
 struct OXR_ContextEntity
 {
-    u64                   id;      // XrSpatialEntityIdEXT, unique in the session
+    u64                   id;               // XrSpatialEntityIdEXT, unique in the session
     OXR_SpatialEntityKind kind;
-    u32                   prop;    // markers: SIM_Prop id
-    Pose                  pose;    // anchors: in the simulator's frame, so fixed to the room
-    b8                    stopped; // spec: a stopped entity never changes state again
+    u32                   prop;             // markers: SIM_Prop id
+    Pose                  pose;             // anchors: in the simulator's frame, so fixed to the room
+    u64                   lost_until_frame; // anchors: paused before this sim frame (oxr_lose_anchor_tracking)
+    b8                    stopped;          // spec: a stopped entity never changes state again
 };
 
 struct OXR_SpatialContext

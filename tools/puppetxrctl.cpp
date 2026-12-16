@@ -127,6 +127,7 @@ static const char* ctl_usage =
     "  anchors wipe [cloud]                 empty the local store, with cloud also the user's cloud anchors\n"
     "  anchors fault save|erase|load|share <XrResult> [count]   fail the next requests, e.g. -1000169002 (network timeout)\n"
     "  anchors timing <latency frames> <localize frames>\n"
+    "  anchors lose <frames>                the anchors lose tracking for that many frames, 0 finds them again\n"
     "  origin                               where the stage origin lay in the room at instance creation\n"
     "  drift                                tracking drift: where STAGE lies in the stage at creation, and its rate\n"
     "  drift <x y z> [yaw] | drift reset    move the tracking origin now, metres and degrees about +Y; the room stays\n"
@@ -1368,6 +1369,15 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
             return false;
         }
         append(out, size, ",\"cmd\":\"set_anchor_timing\",\"latency_frames\":%u,\"localize_frames\":%u", latency, localize);
+    }
+    else if (cstr_equal(command, "anchors") && cstr_equal(words[1], "lose") && count == 3)
+    {
+        u32 frames = 0;
+        if (!parse_u32(words[2], frames))
+        {
+            return false;
+        }
+        append(out, size, ",\"cmd\":\"lose_anchor_tracking\",\"frames\":%u", frames);
     }
     else if (cstr_equal(command, "origin") && count == 1)
     {

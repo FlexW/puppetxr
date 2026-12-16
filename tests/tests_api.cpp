@@ -586,6 +586,7 @@ TEST_F(ApiTest, every_call_reports_a_missing_instance)
     EXPECT_EQ(api.reset_hands(), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.point_hand(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, nullptr), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.point_hand_at(PUPPETXR_DEVICE_RIGHT_HAND, 0, 0.5f, 0.5f, 1.0f), PUPPETXR_ERROR_NO_INSTANCE);
+    EXPECT_EQ(api.lose_anchor_tracking(1), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.control_key("w", 1), PUPPETXR_ERROR_NO_INSTANCE);
     EXPECT_EQ(api.control_mouse(1.0f, 0.0f), PUPPETXR_ERROR_NO_INSTANCE);
     PUPPETXR_U32 count = 0;
@@ -2219,6 +2220,10 @@ TEST_F(ApiControlTest, puppetxrctl_drives_the_simulator)
     EXPECT_EQ(run_ctl(*this, bad_fault, 7, output, sizeof(output)), 1) << output;
     const char* timing[] = { "--target", target, "anchors", "timing", "0", "0" };
     EXPECT_EQ(run_ctl(*this, timing, 6, output, sizeof(output)), 0) << output;
+    const char* lose[] = { "--target", target, "anchors", "lose", "90" };
+    EXPECT_EQ(run_ctl(*this, lose, 5, output, sizeof(output)), 0) << output;
+    const char* bad_lose[] = { "--target", target, "anchors", "lose", "-1" };
+    EXPECT_EQ(run_ctl(*this, bad_lose, 5, output, sizeof(output)), 2) << output;
     const char* origin[] = { "--target", target, "--json", "origin" };
     EXPECT_EQ(run_ctl(*this, origin, 4, output, sizeof(output)), 0) << output;
     EXPECT_NE(cstr_find(output, "\"position\":[0,0,0]"), nullptr) << output;
@@ -2307,6 +2312,7 @@ TEST_F(ApiAnchorTest, anchors_are_listed_and_wiped)
     ASSERT_EQ(api.record_start(recording), PUPPETXR_SUCCESS);
     EXPECT_EQ(api.wipe_anchors(0), PUPPETXR_ERROR_BUSY);
     EXPECT_EQ(api.set_anchor_timing(1, 1), PUPPETXR_ERROR_BUSY);
+    EXPECT_EQ(api.lose_anchor_tracking(1), PUPPETXR_ERROR_BUSY);
     ASSERT_EQ(api.record_stop(), PUPPETXR_SUCCESS);
     os_delete_file(recording);
     ASSERT_EQ(api.wipe_anchors(0), PUPPETXR_SUCCESS);
@@ -2329,6 +2335,8 @@ TEST_F(ApiAnchorTest, origin_offset_faults_and_timing)
     EXPECT_EQ(api.set_anchor_fault((PUPPETXR_AnchorOp)9, -1, 1), PUPPETXR_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(api.set_anchor_timing(2, 30), PUPPETXR_SUCCESS);
     EXPECT_EQ(api.set_anchor_timing(0, 0), PUPPETXR_SUCCESS);
+    EXPECT_EQ(api.lose_anchor_tracking(30), PUPPETXR_SUCCESS);
+    EXPECT_EQ(api.lose_anchor_tracking(0), PUPPETXR_SUCCESS);
 }
 
 namespace

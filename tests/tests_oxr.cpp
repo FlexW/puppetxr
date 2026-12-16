@@ -9210,6 +9210,40 @@ TEST_F(OxrAnchorTest, loaded_anchors_localize_after_a_while)
     expect_pose_near(locate_pose(found[0].space), anchor_pose);
 }
 
+// Tracking of the anchors is lost for a number of frames: no valid bits, then each anchor is back
+// at its place in the room, also when the stage drifted meanwhile
+TEST_F(OxrAnchorTest, anchors_lose_tracking_for_frames)
+{
+    start_anchors();
+    const XrSpace space = create_anchor(anchor_pose);
+    expect_pose_near(locate_pose(space), anchor_pose);
+
+    ASSERT_EQ(oxr_lose_anchor_tracking(3), OXR_ControlResult::Ok);
+    ASSERT_TRUE(sim_set_tracking_drift(oxr_get_sim(), drift_step));
+    for (u32 i = 0; i < 3; i++)
+    {
+        locate_pose(space, 0);
+    }
+    const XrPosef drifted = pose_to_xr(zm::pose_relative(drift_step, pose_from_xr(anchor_pose)));
+    expect_pose_near(locate_pose(space), drifted);
+
+    ASSERT_EQ(oxr_lose_anchor_tracking(100), OXR_ControlResult::Ok);
+    locate_pose(space, 0);
+    ASSERT_EQ(oxr_lose_anchor_tracking(0), OXR_ControlResult::Ok);
+    expect_pose_near(locate_pose(space), drifted); // 0 ends a loss at once
+}
+
+TEST_F(OxrAnchorTest, losing_anchor_tracking_is_refused_while_recording)
+{
+    EXPECT_EQ(oxr_lose_anchor_tracking(1), OXR_ControlResult::NoInstance);
+    char recording[OS_MAX_PATH];
+    cstr_format(recording, sizeof(recording), "%s/lose.xrrec", store);
+    os_set_env("PUPPETXR_RECORD", recording);
+    start_anchors();
+    os_unset_env("PUPPETXR_RECORD");
+    EXPECT_EQ(oxr_lose_anchor_tracking(1), OXR_ControlResult::Busy);
+}
+
 TEST_F(OxrAnchorTest, latency_delays_completions_by_frames)
 {
     start_anchors();
@@ -21052,6 +21086,34 @@ TEST_F(OxrSpatialTest, anchors_stay_where_they_were_made_in_the_room)
     ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
     expect_pose_near(result.poses[0], pose_to_xr(zm::pose_relative(drift_step, pose_from_xr(pose))));
     EXPECT_GT(zm::length(pose_from_xr(result.poses[0]).position - pose_from_xr(pose).position), 0.1f);
+}
+
+TEST_F(OxrSpatialTest, anchors_pause_while_anchor_tracking_is_lost)
+{
+    start(false, true);
+    XrSpatialContextEXT context = XR_NULL_HANDLE;
+    ASSERT_EQ(create_anchor_context(context), XR_SUCCESS);
+    const XrPosef        pose   = pose_to_xr({ { 0.5f, 0.8f, -1.2f }, zm::quat_from_axis_angle({ 0.0f, 1.0f, 0.0f }, 0.4f) });
+    XrSpatialEntityEXT   entity = XR_NULL_HANDLE;
+    XrSpatialEntityIdEXT id     = XR_NULL_SPATIAL_ENTITY_ID_EXT;
+    ASSERT_EQ(create_anchor(context, stage, pose, entity, id), XR_SUCCESS);
+
+    ASSERT_EQ(oxr_lose_anchor_tracking(2), OXR_ControlResult::Ok);
+    now = frame().predictedDisplayTime;
+    AnchorQuery result = {};
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_PAUSED_EXT);
+
+    now = frame().predictedDisplayTime;
+    now = frame().predictedDisplayTime;
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT);
+    expect_pose_near(result.poses[0], pose);
+
+    ASSERT_EQ(oxr_lose_anchor_tracking(100), OXR_ControlResult::Ok);
+    ASSERT_EQ(oxr_lose_anchor_tracking(0), OXR_ControlResult::Ok);
+    ASSERT_EQ(locate_anchor(context, entity, stage, result), XR_SUCCESS);
+    EXPECT_EQ(result.states[0], XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT) << "0 ends a loss at once";
 }
 
 TEST_F(OxrSpatialTest, anchors_are_validated)

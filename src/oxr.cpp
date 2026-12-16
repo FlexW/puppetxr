@@ -4552,6 +4552,41 @@ OXR_ControlResult oxr_set_anchor_timing (u32 latency_frames, u32 localize_frames
     return OXR_ControlResult::Ok;
 }
 
+OXR_ControlResult oxr_lose_anchor_tracking (u32 frames)
+{
+    const OXR_Lock lock(__func__);
+    OXR_Runtime*   rt = runtime();
+    if (!rt->sim)
+    {
+        return OXR_ControlResult::NoInstance;
+    }
+    if (recording_or_replaying(rt))
+    {
+        return OXR_ControlResult::Busy;
+    }
+    const u64 localized_frame = frames > 0 ? sim_frame_index(rt->sim) + frames + 1 : 0;
+    for (usize i = 0; i < rt->spaces.length(); i++)
+    {
+        OXR_Space& space = rt->spaces.data()[i];
+        if (space.kind == OXR_SpaceKind::Anchor)
+        {
+            space.localized_frame = localized_frame;
+        }
+    }
+    for (usize i = 0; i < rt->spatial_contexts.length(); i++)
+    {
+        OXR_SpatialContext& context = rt->spatial_contexts.data()[i];
+        for (u32 e = 0; e < context.entities_count; e++)
+        {
+            if (context.entities[e].kind == OXR_SpatialEntityKind::Anchor)
+            {
+                context.entities[e].lost_until_frame = localized_frame;
+            }
+        }
+    }
+    return OXR_ControlResult::Ok;
+}
+
 b8 oxr_get_origin_offset (Pose& out_room_from_stage)
 {
     const OXR_Lock     lock(__func__);
@@ -13298,14 +13333,15 @@ static u64 spatial_text_buffer (OXR_Session* session, const char* text)
 }
 
 // Spec: tracking pauses while a code is out of view and stops for good once it is gone; anchors
-// are tracked wherever they are, as the simulator never loses tracking
+// are tracked wherever they are, and pause only while oxr_lose_anchor_tracking says they are lost
 static OXR_SnapshotEntity snapshot_entity (OXR_Session* session, const OXR_SpatialContext& context, OXR_ContextEntity& source, const SIM_Sample& sample, const OXR_Located& base, u32 components)
 {
     OXR_SnapshotEntity entity = { .id = source.id, .state = XR_SPATIAL_ENTITY_TRACKING_STATE_STOPPED_EXT, .components = components & context_entity_components(context, source) };
     if (source.kind == OXR_SpatialEntityKind::Anchor)
     {
-        entity.state  = base.valid ? XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT : XR_SPATIAL_ENTITY_TRACKING_STATE_PAUSED_EXT;
-        entity.center = base.valid ? zm::pose_relative(base.pose, source.pose) : Pose{};
+        const b8 tracked = base.valid && sim_frame_index(runtime()->sim) >= source.lost_until_frame;
+        entity.state     = tracked ? XR_SPATIAL_ENTITY_TRACKING_STATE_TRACKING_EXT : XR_SPATIAL_ENTITY_TRACKING_STATE_PAUSED_EXT;
+        entity.center    = tracked ? zm::pose_relative(base.pose, source.pose) : Pose{};
         return entity;
     }
     const SIM_Sim*  sim  = runtime()->sim;
