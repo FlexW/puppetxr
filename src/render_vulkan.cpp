@@ -1770,8 +1770,14 @@ static void vk_cmd_bind_textures (R_Device* base_device, R_CmdBufferHandle cmd, 
         LOG_ERROR("Out of descriptor sets for this frame");
         return;
     }
-    const VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = count, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = image_infos };
-    device->vk.vkUpdateDescriptorSets(device->device, 1, &write, 0, nullptr);
+    // One write per binding: MoltenVK's Metal 3 argument buffers (Apple silicon) left the bindings
+    // after the first unwritten when one write rolled over into them, and those textures sampled black
+    VkWriteDescriptorSet writes[R_MAX_TEXTURES] = {};
+    for (u32 i = 0; i < count; i++)
+    {
+        writes[i] = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &image_infos[i] };
+    }
+    device->vk.vkUpdateDescriptorSets(device->device, count, writes, 0, nullptr);
     device->vk.vkCmdBindDescriptorSets(vk_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->layout, 0, 1, &set, 0, nullptr);
 }
 
