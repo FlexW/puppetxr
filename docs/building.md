@@ -85,6 +85,7 @@ a C caller passes is a valid value in C++ too; validation rejects it.
 | `PUPPETXR_BUILD_TESTS` | ON | gtest binary |
 | `PUPPETXR_BUILD_APPS` | ON | our sample apps in `apps/` |
 | `PUPPETXR_BUILD_CTS` | OFF | build OpenXR-CTS and add the `cts_*` ctest entries (see testing.md) |
+| `PUPPETXR_TEST_VULKAN_DRIVER` | empty | macOS: the Vulkan driver the tests run on, `kosmickrisp` or `moltenvk`; empty: KosmicKrisp where it runs and is installed, else MoltenVK (see testing.md) |
 | `PUPPETXR_BUILD_SAMPLES` | OFF | fetch, patch and build third-party OpenXR samples (clang, EGL, GLESv2) and add the `samples` ctest entry (see testing.md) |
 | `PUPPETXR_UNREAL` | empty | with `PUPPETXR_BUILD_SAMPLES` on Windows, the `UnrealEditor.exe` of Meta's Unreal fork (`oculus-5.8`) that builds and runs Meta's Unreal MRUK sample for the `samples_unreal` ctest entry (see testing.md) |
 | `PUPPETXR_UNITY` | empty | with `PUPPETXR_BUILD_SAMPLES` on Windows, the `Unity.exe` (6000.0.66f2, licensed) that builds Meta's Unity MRUK samples for the `samples_unity` ctest entry (see testing.md) |
@@ -266,9 +267,18 @@ cmake --preset mac-debug && cmake --build --preset mac-debug && ctest --preset m
   The Objective-C runtime keeps one class per name for the whole process, so the window classes
   carry a `PUPPETXR` prefix (`PUPPETXRWindow`, `PUPPETXRView`, `src/platform_macos.mm`). Installed,
   it goes to `<prefix>/lib` and the manifest names it relative to itself.
-- Vulkan runs on MoltenVK. The loader lists it only to an instance created with
-  `VK_KHR_portability_enumeration`; `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR` add
-  that extension and `VK_KHR_portability_subset` where offered, as the spec requires.
+- Vulkan runs on KosmicKrisp (`brew install mesa`; Apple silicon, macOS 26 or later) or MoltenVK,
+  which Khronos has deprecated but which Intel Macs and older macOS still need. The loader lists
+  MoltenVK only to an instance created with `VK_KHR_portability_enumeration`;
+  `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR` add that extension and
+  `VK_KHR_portability_subset` where offered, as the spec requires. KosmicKrisp is conformant and
+  needs neither.
+- With both installed the loader lists the GPU once per driver, in no fixed order. Of equal GPUs
+  the runtime gives the app the one without `VK_KHR_portability_subset`, so KosmicKrisp
+  (`pick_physical_device` in `src/oxr_vulkan.cpp`, tests `OxrVulkanDeviceChoiceTest.*`). An app
+  that chooses its driver itself (`VK_DRIVER_FILES`, or one in its bundle) keeps it.
+- The tests run on one driver: KosmicKrisp where it runs and is installed, else MoltenVK;
+  `-DPUPPETXR_TEST_VULKAN_DRIVER=kosmickrisp` or `moltenvk` chooses (docs/testing.md).
 - The app's Vulkan loader is used, found among the loaded images by file or install name
   (`os_vulkan_loader`, `os_library_path`), even when the app bundle carries it off dyld's search
   path; the window's surface (`VK_EXT_metal_surface` over its `CAMetalLayer`) is made through it.

@@ -130,7 +130,7 @@ Never silence a warning with a cast that hides a real bug; fix the type.
 
 Options: `PUPPETXR_VALIDATION` (default ON), `PUPPETXR_WERROR` (default ON), `PUPPETXR_DIST`, `PUPPETXR_CLANG_TIDY`, `PUPPETXR_CLANG_TIDY_ALL`, `PUPPETXR_SANITIZE`,
 `PUPPETXR_HEADLESS_ONLY`, `PUPPETXR_FAST_MATH`, `PUPPETXR_BUILD_TESTS`, `PUPPETXR_BUILD_APPS`,
-`PUPPETXR_BUILD_CTS`, `PUPPETXR_BUILD_SAMPLES`.
+`PUPPETXR_BUILD_CTS`, `PUPPETXR_BUILD_SAMPLES`, `PUPPETXR_TEST_VULKAN_DRIVER`.
 More in `docs/building.md` and `docs/testing.md`.
 
 ## Working conventions

@@ -52,6 +52,21 @@ through `tools/samples/run.sh`. The full tier is Linux only for now; Windows and
   `PUPPETXR_DOCKER_ARGS=--cpuset-cpus=0-3` and `--jobs 4` come close to a runner; `--jobs` is
   needed as the sample driver counts the host's CPUs.
 
+## Vulkan drivers on macOS
+
+With KosmicKrisp and MoltenVK both installed, ctest pins one for the whole run: `VK_DRIVER_FILES`
+and `PUPPETXR_TEST_VULKAN_DRIVER` in the tests' environment, from the CMake cache variable
+`PUPPETXR_TEST_VULKAN_DRIVER`. `RenderVulkanDriverTest.tests_run_on_the_driver_asked_for` logs the
+driver and fails when it is another one or does not load, as the other Vulkan tests then skip. A
+change of the Vulkan backend runs on both, each in about a minute:
+
+```
+for driver in kosmickrisp moltenvk
+do
+    cmake --preset mac-debug -DPUPPETXR_TEST_VULKAN_DRIVER=$driver && cmake --build --preset mac-debug && ctest --preset mac-debug
+done
+```
+
 ## Wall-clock bounds
 
 A test with an upper bound on wall-clock time goes into `puppetxr_timed_tests` in
