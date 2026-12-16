@@ -321,7 +321,7 @@ TEST(RenderVulkanDriverTest, tests_run_on_the_driver_asked_for)
     VkPhysicalDevice devices[8] = {};
     u32              count      = 8;
     EXPECT_GE(vkEnumeratePhysicalDevices(instance, &count, devices), VK_SUCCESS);
-    EXPECT_GT(count, 0u);
+    EXPECT_GT(count, 0u) << expected << " has no device; KosmicKrisp needs a GPU with Metal 4 (PUPPETXR_TEST_VULKAN_DRIVER=moltenvk)";
     const VkDriverId driver_id = cstr_equal(expected, "kosmickrisp") ? VK_DRIVER_ID_MESA_KOSMICKRISP : VK_DRIVER_ID_MOLTENVK;
     for (u32 i = 0; i < count; i++)
     {

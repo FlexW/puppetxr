@@ -67,6 +67,10 @@ do
 done
 ```
 
+CI runs MoltenVK only: KosmicKrisp takes a GPU that reports `MTLGPUFamilyMetal4`, and the virtual GPU
+of GitHub's `macos-26` runners does not (tried 2026-12-16 with Homebrew's mesa 26.3.1: the driver loads
+and lists no device). So run the loop above on a Mac before a change of the Vulkan backend merges.
+
 ## Wall-clock bounds
 
 A test with an upper bound on wall-clock time goes into `puppetxr_timed_tests` in
