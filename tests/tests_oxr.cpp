@@ -2336,6 +2336,135 @@ TEST_F(OxrVulkanTest, session_needs_requirements_call_and_matching_device)
     EXPECT_TRUE(has_srgb);
 }
 
+namespace
+{
+
+// Stands in for the app's Vulkan loader, so device selection is tested without a driver
+struct FakeVkDevice
+{
+    VkPhysicalDeviceType type;
+    b8                   portability_subset;
+};
+
+FakeVkDevice fake_vk_devices[4]    = {};
+u32          fake_vk_devices_count = 0;
+
+VkPhysicalDevice fake_vk_handle (u32 index)
+{
+    return (VkPhysicalDevice)&fake_vk_devices[index];
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL fake_vk_create_instance (const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* out_instance)
+{
+    *out_instance = (VkInstance)fake_vk_devices;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL fake_vk_enumerate_devices (VkInstance, uint32_t* count, VkPhysicalDevice* devices)
+{
+    for (u32 i = 0; devices && i < fake_vk_devices_count; i++)
+    {
+        devices[i] = fake_vk_handle(i);
+    }
+    *count = fake_vk_devices_count;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL fake_vk_get_properties (VkPhysicalDevice device, VkPhysicalDeviceProperties* properties)
+{
+    *properties            = {};
+    properties->deviceType = ((const FakeVkDevice*)device)->type;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL fake_vk_enumerate_device_extensions (VkPhysicalDevice device, const char*, uint32_t* count, VkExtensionProperties* properties)
+{
+    const b8 subset = ((const FakeVkDevice*)device)->portability_subset;
+    if (properties && subset)
+    {
+        cstr_copy(properties[0].extensionName, sizeof(properties[0].extensionName), "VK_KHR_portability_subset");
+    }
+    *count = subset ? 1 : 0;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vk_get_instance_proc_addr (VkInstance, const char* name)
+{
+    if (cstr_equal(name, "vkCreateInstance"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_create_instance;
+    }
+    if (cstr_equal(name, "vkEnumeratePhysicalDevices"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_enumerate_devices;
+    }
+    if (cstr_equal(name, "vkGetPhysicalDeviceProperties"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_get_properties;
+    }
+    if (cstr_equal(name, "vkEnumerateDeviceExtensionProperties"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_enumerate_device_extensions;
+    }
+    return nullptr;
+}
+
+struct OxrVulkanDeviceChoiceTest : OxrTest
+{
+    PFN_xrGetVulkanGraphicsDevice2KHR get_vk_device = nullptr;
+    VkInstance                        vk_instance   = VK_NULL_HANDLE;
+
+    void SetUp () override
+    {
+        OxrTest::SetUp();
+        const char* const extensions[] = { XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME };
+        ASSERT_EQ(create_instance(extensions, 1), XR_SUCCESS);
+        const XrSystemGetInfo system_info = { .type = XR_TYPE_SYSTEM_GET_INFO, .formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY };
+        ASSERT_EQ(xr.xrGetSystem(instance, &system_info, &system), XR_SUCCESS);
+        PFN_xrCreateVulkanInstanceKHR create_vk_instance = nullptr;
+        ASSERT_EQ(gipa(instance, "xrCreateVulkanInstanceKHR", (PFN_xrVoidFunction*)&create_vk_instance), XR_SUCCESS);
+        ASSERT_EQ(gipa(instance, "xrGetVulkanGraphicsDevice2KHR", (PFN_xrVoidFunction*)&get_vk_device), XR_SUCCESS);
+        const VkInstanceCreateInfo          instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+        const XrVulkanInstanceCreateInfoKHR info          = { .type = XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR, .systemId = system, .pfnGetInstanceProcAddr = fake_vk_get_instance_proc_addr, .vulkanCreateInfo = &instance_info };
+        VkResult                            result        = VK_ERROR_UNKNOWN;
+        ASSERT_EQ(create_vk_instance(instance, &info, &vk_instance, &result), XR_SUCCESS);
+        ASSERT_EQ(result, VK_SUCCESS);
+    }
+
+    // Index of the device the runtime picks of two listed in this order
+    u32 chosen (const FakeVkDevice& first, const FakeVkDevice& second)
+    {
+        fake_vk_devices[0]    = first;
+        fake_vk_devices[1]    = second;
+        fake_vk_devices_count = 2;
+        const XrVulkanGraphicsDeviceGetInfoKHR info   = { .type = XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, .systemId = system, .vulkanInstance = vk_instance };
+        VkPhysicalDevice                       device = VK_NULL_HANDLE;
+        EXPECT_EQ(get_vk_device(instance, &info, &device), XR_SUCCESS);
+        return device == fake_vk_handle(0) ? 0 : 1;
+    }
+};
+
+}
+
+// With KosmicKrisp and MoltenVK installed, one Apple GPU is listed once per driver, in any order
+TEST_F(OxrVulkanDeviceChoiceTest, a_conformant_driver_is_preferred_in_any_order)
+{
+    const FakeVkDevice kosmickrisp = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, .portability_subset = false };
+    const FakeVkDevice moltenvk    = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, .portability_subset = true };
+    EXPECT_EQ(chosen(kosmickrisp, moltenvk), 0u);
+    EXPECT_EQ(chosen(moltenvk, kosmickrisp), 1u);
+    EXPECT_EQ(chosen(moltenvk, moltenvk), 0u) << "equal devices keep the loader's order";
+}
+
+TEST_F(OxrVulkanDeviceChoiceTest, a_better_gpu_wins_over_a_conformant_driver)
+{
+    const FakeVkDevice llvmpipe   = { .type = VK_PHYSICAL_DEVICE_TYPE_CPU, .portability_subset = false };
+    const FakeVkDevice integrated = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, .portability_subset = false };
+    const FakeVkDevice moltenvk   = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, .portability_subset = true };
+    const FakeVkDevice discrete   = { .type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, .portability_subset = true };
+    EXPECT_EQ(chosen(llvmpipe, moltenvk), 1u);
+    EXPECT_EQ(chosen(integrated, discrete), 1u);
+}
+
 TEST_F(OxrVulkanTest, requirements_missing_is_reported)
 {
     const XrGraphicsRequirementsVulkan2KHR requirements = { .type = XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR };

@@ -15,12 +15,21 @@ index 7e68c2d..702c637 100644
              instInfo.enabledExtensionCount = (uint32_t)extensions.size();
              instInfo.ppEnabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
  
-@@ -1198,6 +1204,9 @@ struct VulkanGraphicsPluginLegacy : public VulkanGraphicsPlugin {
+@@ -1198,6 +1204,18 @@ struct VulkanGraphicsPluginLegacy : public VulkanGraphicsPlugin {
              }
  #endif
  
 +#if defined(__APPLE__)
-+            extensions.push_back("VK_KHR_portability_subset");
++            // Where offered (MoltenVK) it must be enabled; conformant drivers (KosmicKrisp) have none
++            uint32_t propertiesCount = 0;
++            vkEnumerateDeviceExtensionProperties(createInfo->vulkanPhysicalDevice, nullptr, &propertiesCount, nullptr);
++            std::vector<VkExtensionProperties> properties(propertiesCount);
++            vkEnumerateDeviceExtensionProperties(createInfo->vulkanPhysicalDevice, nullptr, &propertiesCount, properties.data());
++            for (const VkExtensionProperties& property : properties) {
++                if (strcmp(property.extensionName, "VK_KHR_portability_subset") == 0) {
++                    extensions.push_back("VK_KHR_portability_subset");
++                }
++            }
 +#endif
              VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
              memcpy(&deviceInfo, createInfo->vulkanCreateInfo, sizeof(deviceInfo));

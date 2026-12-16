@@ -30,7 +30,7 @@ Agents working on this repository: read `AGENTS.md`.
 
 ## Features
 
-- Linux, Windows and macOS; Vulkan (on macOS through MoltenVK), OpenGL, OpenGL ES, D3D11, D3D12, Metal
+- Linux, Windows and macOS; Vulkan (on macOS through KosmicKrisp or MoltenVK), OpenGL, OpenGL ES, D3D11, D3D12, Metal
 - Headset presets: Quest 3 (default), Quest 3S, Quest 2, Quest Pro
 - Controllers: Meta Touch Plus, Touch Pro, Oculus Touch, KHR simple; hand tracking with
   pinch, grab and microgestures, and the hand ray a Quest 3 casts from the shoulder through the
@@ -77,7 +77,8 @@ default runtime for every app:
 - Windows: `powershell -ExecutionPolicy Bypass -File install-runtime.ps1` in the unpacked folder,
   from an administrator prompt; `-Uninstall` restores the previous runtime
 - macOS: `ln -sf <folder>/share/openxr/1/puppetxr.json /usr/local/share/openxr/1/active_runtime.json`;
-  Vulkan apps also need `brew install vulkan-loader molten-vk` unless they ship their own
+  Vulkan apps also need `brew install vulkan-loader mesa` (KosmicKrisp; on Intel Macs and
+  before macOS 26 `molten-vk` instead of `mesa`) unless they ship their own
 
 ## Build
 

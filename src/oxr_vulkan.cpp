@@ -77,6 +77,32 @@ static b8 device_can_present (PFN_vkGetInstanceProcAddr gipa, VkInstance instanc
     return false;
 }
 
+static b8 has_extension (const VkExtensionProperties* properties, u32 count, const char* name)
+{
+    for (u32 i = 0; i < count; i++)
+    {
+        if (cstr_equal(properties[i].extensionName, name))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Only drivers that are not conformant offer it, such as MoltenVK; KosmicKrisp does not
+static b8 offers_portability_subset (PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice device)
+{
+    const PFN_vkEnumerateDeviceExtensionProperties enumerate = (PFN_vkEnumerateDeviceExtensionProperties)gipa(instance, "vkEnumerateDeviceExtensionProperties");
+    u32 properties_count = 0;
+    if (!enumerate || enumerate(device, nullptr, &properties_count, nullptr) < 0 || properties_count == 0)
+    {
+        return false;
+    }
+    VkExtensionProperties* properties = (VkExtensionProperties*)os_memory_alloc(properties_count * sizeof(VkExtensionProperties));
+    defer { os_memory_release(properties); };
+    return enumerate(device, nullptr, &properties_count, properties) >= 0 && has_extension(properties, properties_count, "VK_KHR_portability_subset");
+}
+
 static VkPhysicalDevice pick_physical_device (PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkSurfaceKHR surface)
 {
     const PFN_vkEnumeratePhysicalDevices    enumerate      = (PFN_vkEnumeratePhysicalDevices)gipa(instance, "vkEnumeratePhysicalDevices");
@@ -119,6 +145,8 @@ static VkPhysicalDevice pick_physical_device (PFN_vkGetInstanceProcAddr gipa, Vk
         {
             score += 10;
         }
+        // One Apple GPU is listed once per installed driver, in no fixed order: the conformant one wins
+        score = score * 2 + (offers_portability_subset(gipa, instance, devices[i]) ? 0 : 1);
         if (score > best_score)
         {
             best       = devices[i];
@@ -175,18 +203,6 @@ static u32 merge_extensions (const char* const* app_names, u32 app_count, const 
         }
     }
     return count;
-}
-
-static b8 has_extension (const VkExtensionProperties* properties, u32 count, const char* name)
-{
-    for (u32 i = 0; i < count; i++)
-    {
-        if (cstr_equal(properties[i].extensionName, name))
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 // Extensions the runtime needs on the app's instance for the mirror window. Without one of them
@@ -260,15 +276,7 @@ static u32 portability_instance_extensions (PFN_vkGetInstanceProcAddr get_proc, 
 // Vulkan spec, VK_KHR_portability_subset: a device that offers it must have it enabled
 static u32 portability_device_extensions (PFN_vkGetInstanceProcAddr get_proc, VkInstance instance, VkPhysicalDevice physical, const char** out_names, u32 capacity)
 {
-    const PFN_vkEnumerateDeviceExtensionProperties enumerate = (PFN_vkEnumerateDeviceExtensionProperties)get_proc(instance, "vkEnumerateDeviceExtensionProperties");
-    u32 properties_count = 0;
-    if (capacity == 0 || !enumerate || enumerate(physical, nullptr, &properties_count, nullptr) < 0 || properties_count == 0)
-    {
-        return 0;
-    }
-    VkExtensionProperties* properties = (VkExtensionProperties*)os_memory_alloc(properties_count * sizeof(VkExtensionProperties));
-    defer { os_memory_release(properties); };
-    if (enumerate(physical, nullptr, &properties_count, properties) < 0 || !has_extension(properties, properties_count, "VK_KHR_portability_subset"))
+    if (capacity == 0 || !offers_portability_subset(get_proc, instance, physical))
     {
         return 0;
     }

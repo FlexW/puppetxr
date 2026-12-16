@@ -18,7 +18,8 @@ find_program(PUPPETXR_SAMPLES_CLANG clang)
 find_program(PUPPETXR_SAMPLES_CLANGXX clang++)
 find_library(PUPPETXR_SAMPLES_EGL EGL)
 find_library(PUPPETXR_SAMPLES_GLES GLESv2)
-if (PUPPETXR_SAMPLES_CLANG AND PUPPETXR_SAMPLES_CLANGXX AND PUPPETXR_SAMPLES_EGL AND PUPPETXR_SAMPLES_GLES)
+# Homebrew's mesa, installed for KosmicKrisp, brings EGL and GLESv2 to macOS, where linux.patch does not apply
+if (NOT APPLE AND PUPPETXR_SAMPLES_CLANG AND PUPPETXR_SAMPLES_CLANGXX AND PUPPETXR_SAMPLES_EGL AND PUPPETXR_SAMPLES_GLES)
     ExternalProject_Add(meta_openxr_sdk
         GIT_REPOSITORY https://github.com/meta-quest/Meta-OpenXR-SDK.git
         GIT_TAG bbed2f20e38a5df7113630771c83cb8279e4fc26 # v85
@@ -32,7 +33,7 @@ if (PUPPETXR_SAMPLES_CLANG AND PUPPETXR_SAMPLES_CLANGXX AND PUPPETXR_SAMPLES_EGL
         UPDATE_DISCONNECTED ON)
     list(APPEND PUPPETXR_SAMPLE_APPS meta_openxr_sdk)
 else ()
-    message(STATUS "Meta's samples need clang, EGL and GLESv2; skipped")
+    message(STATUS "Meta's samples need Linux with clang, EGL and GLESv2; skipped")
 endif ()
 
 # Godot's official XR demos on the official build of Godot 4.7.2: the compatibility renderer over
@@ -150,7 +151,7 @@ endif ()
 # openxr-simple-example (SDL2) and xrgears (meson, glm, xxd, glslangValidator)
 find_library(PUPPETXR_SAMPLES_XXF86VM Xxf86vm)
 find_library(PUPPETXR_SAMPLES_XRANDR Xrandr)
-# On macOS hello_xr draws with Vulkan through MoltenVK in a window of its own
+# On macOS hello_xr draws with Vulkan, on the driver of PUPPETXR_TEST_VULKAN_DRIVER, in a window of its own
 if ((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PUPPETXR_SAMPLES_XVFB AND PUPPETXR_SAMPLES_XXF86VM AND PUPPETXR_SAMPLES_XRANDR) OR APPLE)
     set(PUPPETXR_OPENXR_PREFIX ${CMAKE_BINARY_DIR}/samples/openxr_sdk_prefix)
     # hello_xr's XR_KHR_vulkan_enable path makes its own instance, which must ask for MoltenVK

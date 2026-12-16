@@ -85,6 +85,7 @@ a C caller passes is a valid value in C++ too; validation rejects it.
 | `PUPPETXR_BUILD_TESTS` | ON | gtest binary |
 | `PUPPETXR_BUILD_APPS` | ON | our sample apps in `apps/` |
 | `PUPPETXR_BUILD_CTS` | OFF | build OpenXR-CTS and add the `cts_*` ctest entries (see testing.md) |
+| `PUPPETXR_TEST_VULKAN_DRIVER` | empty | macOS: the Vulkan driver the tests run on, `kosmickrisp` or `moltenvk`; empty: KosmicKrisp where it runs and is installed, else MoltenVK (see testing.md) |
 | `PUPPETXR_BUILD_SAMPLES` | OFF | fetch, patch and build third-party OpenXR samples (clang, EGL, GLESv2) and add the `samples` ctest entry (see testing.md) |
 | `PUPPETXR_UNREAL` | empty | with `PUPPETXR_BUILD_SAMPLES` on Windows, the `UnrealEditor.exe` of Meta's Unreal fork (`oculus-5.8`) that builds and runs Meta's Unreal MRUK sample for the `samples_unreal` ctest entry (see testing.md) |
 | `PUPPETXR_UNITY` | empty | with `PUPPETXR_BUILD_SAMPLES` on Windows, the `Unity.exe` (6000.0.66f2, licensed) that builds Meta's Unity MRUK samples for the `samples_unity` ctest entry (see testing.md) |
@@ -257,7 +258,7 @@ set XR_RUNTIME_JSON=%CD%\build\msvc-debug\puppetxr-dev.json
 Requirements: macOS 11 or later, Xcode's command line tools (Apple clang), and from Homebrew:
 
 ```
-brew install cmake ninja shaderc vulkan-loader vulkan-headers molten-vk vulkan-validationlayers git-lfs
+brew install cmake ninja shaderc vulkan-loader vulkan-headers mesa molten-vk vulkan-validationlayers git-lfs
 cmake --preset mac-debug && cmake --build --preset mac-debug && ctest --preset mac-debug
 ```
 
@@ -266,9 +267,19 @@ cmake --preset mac-debug && cmake --build --preset mac-debug && ctest --preset m
   The Objective-C runtime keeps one class per name for the whole process, so the window classes
   carry a `PUPPETXR` prefix (`PUPPETXRWindow`, `PUPPETXRView`, `src/platform_macos.mm`). Installed,
   it goes to `<prefix>/lib` and the manifest names it relative to itself.
-- Vulkan runs on MoltenVK. The loader lists it only to an instance created with
-  `VK_KHR_portability_enumeration`; `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR` add
-  that extension and `VK_KHR_portability_subset` where offered, as the spec requires.
+- Vulkan runs on KosmicKrisp (`brew install mesa`; Apple silicon, macOS 26 or later) or MoltenVK,
+  which Khronos has deprecated but which Intel Macs, older macOS and Macs whose GPU lacks
+  Metal 4 (GitHub's virtual ones) still need; without KosmicKrisp leave `mesa` out. The loader lists
+  MoltenVK only to an instance created with `VK_KHR_portability_enumeration`;
+  `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR` add that extension and
+  `VK_KHR_portability_subset` where offered, as the spec requires. KosmicKrisp is conformant and
+  needs neither.
+- With both installed the loader lists the GPU once per driver, in no fixed order. Of equal GPUs
+  the runtime gives the app the one without `VK_KHR_portability_subset`, so KosmicKrisp
+  (`pick_physical_device` in `src/oxr_vulkan.cpp`, tests `OxrVulkanDeviceChoiceTest.*`). An app
+  that chooses its driver itself (`VK_DRIVER_FILES`, or one in its bundle) keeps it.
+- The tests run on one driver: KosmicKrisp where it runs and is installed, else MoltenVK;
+  `-DPUPPETXR_TEST_VULKAN_DRIVER=kosmickrisp` or `moltenvk` chooses (docs/testing.md).
 - The app's Vulkan loader is used, found among the loaded images by file or install name
   (`os_vulkan_loader`, `os_library_path`), even when the app bundle carries it off dyld's search
   path; the window's surface (`VK_EXT_metal_surface` over its `CAMetalLayer`) is made through it.
@@ -334,7 +345,8 @@ Installing on another Mac: unpack (e.g. to `~/.local/opt/puppetxr`), `xattr -dr 
 on the folder, then `XR_RUNTIME_JSON=<folder>/share/openxr/1/puppetxr.json` per app, or a symlink
 `/usr/local/share/openxr/1/active_runtime.json` to it for every app (the loader resolves the
 symlink, so the manifest's relative `library_path` works). Metal apps need nothing more; Vulkan
-apps need `brew install vulkan-loader molten-vk` unless they ship their own (Godot does).
+apps need `brew install vulkan-loader mesa` (KosmicKrisp; on Intel Macs and before macOS 26
+`molten-vk` instead of `mesa`) unless they ship their own (Godot does).
 
 ## Windows releases
 

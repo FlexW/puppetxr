@@ -302,6 +302,38 @@ TEST_P(RenderTest, device_reports_its_backend)
     EXPECT_EQ(r_device_backend(device), GetParam());
 }
 
+// With several drivers installed a run could draw on another one than meant and prove nothing about it
+TEST(RenderVulkanDriverTest, tests_run_on_the_driver_asked_for)
+{
+    const char* expected = os_env("PUPPETXR_TEST_VULKAN_DRIVER");
+    if (!expected)
+    {
+        GTEST_SKIP() << "no driver asked for (PUPPETXR_TEST_VULKAN_DRIVER)";
+    }
+    ASSERT_EQ(volkInitialize(), VK_SUCCESS);
+    const VkApplicationInfo app_info      = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "puppetxr_tests", .apiVersion = VK_API_VERSION_1_2 };
+    VkInstanceCreateInfo    instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app_info };
+    TestValidation          validation    = {};
+    VkInstance              instance      = VK_NULL_HANDLE;
+    test_validation_prepare(validation, instance_info, nullptr, 0);
+    ASSERT_EQ(vkCreateInstance(&instance_info, nullptr, &instance), VK_SUCCESS) << expected << " does not load";
+    volkLoadInstanceOnly(instance);
+    VkPhysicalDevice devices[8] = {};
+    u32              count      = 8;
+    EXPECT_GE(vkEnumeratePhysicalDevices(instance, &count, devices), VK_SUCCESS);
+    EXPECT_GT(count, 0u) << expected << " has no device; KosmicKrisp needs a GPU with Metal 4 (PUPPETXR_TEST_VULKAN_DRIVER=moltenvk)";
+    const VkDriverId driver_id = cstr_equal(expected, "kosmickrisp") ? VK_DRIVER_ID_MESA_KOSMICKRISP : VK_DRIVER_ID_MOLTENVK;
+    for (u32 i = 0; i < count; i++)
+    {
+        VkPhysicalDeviceDriverProperties driver     = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        VkPhysicalDeviceProperties2      properties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver };
+        vkGetPhysicalDeviceProperties2(devices[i], &properties);
+        EXPECT_EQ(driver.driverID, driver_id) << "asked for " << expected << ", device " << i << " is on " << driver.driverName;
+        LOG_INFO("Vulkan tests run on %s %s, %s", driver.driverName, driver.driverInfo, properties.properties.deviceName);
+    }
+    vkDestroyInstance(instance, nullptr);
+}
+
 TEST(RenderBackendTest, unknown_backend_creates_no_device)
 {
     os_set_assert_mode(OS_AssertMode::Log);
