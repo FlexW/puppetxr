@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # tools/release.sh <version>
-# Starts a release (docs/building.md, Releasing): on an up to date, clean main, sets the CMake
-# project version, turns the Unreleased section of CHANGELOG.md into <version> with today's
-# date, commits "release <version>", tags v<version> and pushes both. The tag starts
-# .github/workflows/release.yml, which drafts the GitHub release.
+# Starts a release (docs/building.md, Releasing) from Linux or macOS: on an up to date, clean
+# main, sets the CMake project version, turns the Unreleased section of CHANGELOG.md into
+# <version> with today's date, commits "release <version>", tags v<version> and pushes both.
+# The tag starts .github/workflows/release.yml, which drafts the GitHub release.
 
 set -euo pipefail
 
@@ -63,8 +63,9 @@ read -r -p "Release $version and push $tag? [y/N] " answer
 # Release
 #
 
-sed -i "s/^project(puppetxr VERSION $current /project(puppetxr VERSION $version /" CMakeLists.txt
-sed -i "s/^## Unreleased\$/## Unreleased\n\n## $version - $(date -u +%Y-%m-%d)/" CHANGELOG.md
+# perl, not sed -i: BSD sed on macOS takes -i's argument as a backup suffix and has no \n
+perl -pi -e "s/^project\\(puppetxr VERSION \\Q$current\\E /project(puppetxr VERSION $version /" CMakeLists.txt
+perl -pi -e "s/^## Unreleased\$/## Unreleased\n\n## $version - $(date -u +%Y-%m-%d)/" CHANGELOG.md
 git add CMakeLists.txt CHANGELOG.md
 git commit --quiet -m "release $version"
 git tag -a "$tag" -m "puppetxr $version"

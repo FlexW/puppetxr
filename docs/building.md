@@ -390,7 +390,7 @@ publishing the draft is done by hand after checking it.
 tools/release.sh 0.2.0     # checks, bumps the version, stamps CHANGELOG.md, commits, tags, pushes
 ```
 
-`tools/release.sh` (Linux) refuses unless on `main`, clean, equal to `origin/main`, the tag is
+`tools/release.sh` (Linux and macOS) refuses unless on `main`, clean, equal to `origin/main`, the tag is
 new, the version is not older than `project(puppetxr VERSION ...)` and `## Unreleased` in
 `CHANGELOG.md` has entries. It shows the commits since the last tag and the notes, asks, then
 sets the CMake version, renames the section to `## X.Y.Z - <date>` under a new empty
