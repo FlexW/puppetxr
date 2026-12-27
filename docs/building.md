@@ -388,6 +388,7 @@ publishing the draft is done by hand after checking it.
 
 ```
 tools/release.sh 0.2.0     # checks, bumps the version, stamps CHANGELOG.md, commits, tags, pushes
+tools/release.sh --aur 0.2.0     # after publishing the draft: updates the AUR packages
 ```
 
 `tools/release.sh` (Linux and macOS) refuses unless on `main`, clean, equal to `origin/main`, the tag is
@@ -395,6 +396,16 @@ new, the version is not older than `project(puppetxr VERSION ...)` and `## Unrel
 `CHANGELOG.md` has entries. It shows the commits since the last tag and the notes, asks, then
 sets the CMake version, renames the section to `## X.Y.Z - <date>` under a new empty
 Unreleased, commits `release X.Y.Z`, tags `vX.Y.Z` (annotated) and pushes both atomically.
+
+`tools/release.sh --aur X.Y.Z` updates the AUR packages `puppetxr` and `puppetxr-bin`. It needs
+Arch Linux with `base-devel`, the `makedepends` of `puppetxr` (cmake, ninja, python, shaderc) and
+an SSH key of the packages' maintainer; check the host key SSH shows on the first connection
+against the fingerprints on <https://aur.archlinux.org>. It takes the checksums from the published
+`SHA256SUMS` (a draft's files are not public, so it fails before publishing), builds both packages,
+shows the diff, asks, and pushes. A package already at the version is left alone, so it can be run
+again after a failure. `puppetxr-git` takes its version from `main` when it is built and needs no
+update; a change of dependencies, build options or installed files is edited by hand in the
+packages, `puppetxr-git` included.
 
 `.github/workflows/release.yml`:
 

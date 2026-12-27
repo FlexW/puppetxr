@@ -103,7 +103,7 @@ Details: `docs/architecture.md`. Per-layer docs: `docs/openxr.md`, `docs/composi
 `tools/recorder/` is the motion recorder (`docs/recorder.md`), an OpenXR app on libc, OpenXR and Vulkan only, so it also builds for Android.
 `tools/hlsl_compile.cpp` is a Windows build tool compiling the shaders to DXBC.
 `tools/dist/dist.sh` builds the Linux release in the container of `tools/dist/Dockerfile`, `tools/dist/dist.ps1` the Windows release, `tools/dist/dist-macos.sh` the macOS release, `tools/dist/dist-src.sh` the source tarballs.
-`tools/release.sh <version>` tags a release; `.github/workflows/release.yml` builds all three on the tag and drafts the GitHub release.
+`tools/release.sh <version>` tags a release; `.github/workflows/release.yml` builds all three on the tag and drafts the GitHub release; `tools/release.sh --aur <version>` updates the AUR packages once it is published.
 
 ## Build, test, run
 
