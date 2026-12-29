@@ -9643,6 +9643,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrQuerySpacesFB (XrSession session, co
     OXR_CHECK(request_id);
     const XrSpaceQueryInfoFB* query = (const XrSpaceQueryInfoFB*)info;
     OXR_CHECK(query->queryAction == XR_SPACE_QUERY_ACTION_LOAD_FB);
+    // The spec allows any uint32_t; Horizon OS reads a signed int and refuses a negative one
+    if (query->maxResultCount > 0x7fffffffu)
+    {
+        OXR_FAIL("maxResultCount above INT32_MAX");
+    }
 
     OXR_EntityFilter filter     = {};
     OXR_EntityFilter exclude    = {};
