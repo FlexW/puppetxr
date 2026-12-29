@@ -625,8 +625,9 @@ SDK ships their header, so `oxr_internal.h` writes out the registry values and s
   `XR_ERROR_INITIALIZATION_FAILED`, Meta's answer when the user turned the tracker off; the
   tracker can still be destroyed.
 - While a tracker of the session tracks keyboards, `run_query` adds every keyboard prop
-  (`docs/props.md`) after entities and anchors, for both `XR_FB_spatial_entity_query` and
-  `XR_META_spatial_entity_discovery`. Its UUID is `puppetxrprop` and the prop id, its components
+  (`docs/props.md`) after entities and anchors to `XR_FB_spatial_entity_query` results.
+  `XR_META_spatial_entity_discovery` leaves them out, as Horizon OS does: it discovers only stored
+  and room entities. Its UUID is `puppetxrprop` and the prop id, its components
   Locatable, `DYNAMIC_OBJECT_DATA` and with `XR_FB_scene` Bounded2D and Bounded3D, all enabled.
 - `OXR_SpaceKind::Prop` spaces follow the prop at the located time; a removed prop is not
   located. The space: +Z up out of the keys, +X to the right, +Y away from the user, at the box

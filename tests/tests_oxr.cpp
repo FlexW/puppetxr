@@ -20272,6 +20272,21 @@ struct OxrDynamicObjectTest : OxrSceneTest
         const XrSpaceFilterComponentMETA filter = { .type = XR_TYPE_SPACE_FILTER_COMPONENT_META, .componentType = (XrSpaceComponentTypeFB)DOT_COMPONENT };
         return discover_all((const XrSpaceFilterBaseHeaderMETA*)&filter, out, capacity);
     }
+
+    // The query OVRPlugin makes for trackables
+    u32 query_dynamic (XrSpaceQueryResultFB* out, u32 capacity)
+    {
+        const XrSpaceStorageLocationFilterInfoFB local      = { .type = XR_TYPE_SPACE_STORAGE_LOCATION_FILTER_INFO_FB, .location = XR_SPACE_STORAGE_LOCATION_LOCAL_FB };
+        const XrSpaceComponentFilterInfoFB       filter     = { .type = XR_TYPE_SPACE_COMPONENT_FILTER_INFO_FB, .next = &local, .componentType = (XrSpaceComponentTypeFB)DOT_COMPONENT };
+        const XrSpaceQueryInfoFB                 query      = { .type = XR_TYPE_SPACE_QUERY_INFO_FB, .queryAction = XR_SPACE_QUERY_ACTION_LOAD_FB, .maxResultCount = capacity, .filter = (const XrSpaceFilterInfoBaseHeaderFB*)&filter };
+        XrAsyncRequestIdFB                       request_id = 0;
+        EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&query, &request_id), XR_SUCCESS);
+        XrEventDataBuffer event = {};
+        EXPECT_TRUE(wait_event(XR_TYPE_EVENT_DATA_SPACE_QUERY_COMPLETE_FB, event));
+        XrSpaceQueryResultsFB results = { .type = XR_TYPE_SPACE_QUERY_RESULTS_FB, .resultCapacityInput = capacity, .results = out };
+        EXPECT_EQ(scene.xrRetrieveSpaceQueryResultsFB(session, request_id, &results), XR_SUCCESS);
+        return results.resultCountOutput;
+    }
 };
 
 } // namespace
@@ -20340,10 +20355,10 @@ TEST_F(OxrDynamicObjectTest, queries_return_the_live_space_of_an_entity)
     ASSERT_NE(sim_add_prop(oxr_get_sim(), keyboard), 0u);
     track_keyboards();
 
-    XrSpaceDiscoveryResultMETA first[4]  = {};
-    XrSpaceDiscoveryResultMETA second[4] = {};
-    ASSERT_EQ(discover_dynamic(first, 4), 1u);
-    ASSERT_EQ(discover_dynamic(second, 4), 1u);
+    XrSpaceQueryResultFB first[4]  = {};
+    XrSpaceQueryResultFB second[4] = {};
+    ASSERT_EQ(query_dynamic(first, 4), 1u);
+    ASSERT_EQ(query_dynamic(second, 4), 1u);
     EXPECT_EQ(second[0].space, first[0].space) << "the keyboard keeps its handle";
 
     XrSpaceDiscoveryResultMETA room_first[64]  = {};
@@ -20370,17 +20385,17 @@ TEST_F(OxrDynamicObjectTest, queries_return_the_live_space_of_an_entity)
     {
         found |= queried[i].space == first[0].space;
     }
-    EXPECT_TRUE(found) << "the query returns the discovered keyboard's space";
+    EXPECT_TRUE(found) << "a query without filters returns the keyboard's space";
 
     ASSERT_EQ(xr.xrDestroySpace(first[0].space), XR_SUCCESS);
-    XrSpaceDiscoveryResultMETA third[4] = {};
-    ASSERT_EQ(discover_dynamic(third, 4), 1u);
+    XrSpaceQueryResultFB third[4] = {};
+    ASSERT_EQ(query_dynamic(third, 4), 1u);
     EXPECT_NE(third[0].space, XR_NULL_HANDLE);
     DotData data = { .type = DOT_DATA };
     EXPECT_EQ(get_data(third[0].space, &data), XR_SUCCESS) << "a destroyed space's entity gets a new one";
 }
 
-TEST_F(OxrDynamicObjectTest, tracked_keyboards_are_discovered_as_spaces)
+TEST_F(OxrDynamicObjectTest, tracked_keyboards_are_queried_as_spaces)
 {
     start();
     load();
@@ -20390,10 +20405,10 @@ TEST_F(OxrDynamicObjectTest, tracked_keyboards_are_discovered_as_spaces)
     ASSERT_NE(id, 0u);
     ASSERT_NE(sim_add_prop(oxr_get_sim(), qr), 0u);
 
-    XrSpaceDiscoveryResultMETA results[4] = {};
-    EXPECT_EQ(discover_dynamic(results, 4), 0u) << "nothing is tracked before the tracker looks for keyboards";
+    XrSpaceQueryResultFB results[4] = {};
+    EXPECT_EQ(query_dynamic(results, 4), 0u) << "nothing is tracked before the tracker looks for keyboards";
     track_keyboards();
-    ASSERT_EQ(discover_dynamic(results, 4), 1u) << "only the keyboard, not the QR code";
+    ASSERT_EQ(query_dynamic(results, 4), 1u) << "only the keyboard, not the QR code";
     const XrSpace space = results[0].space;
 
     DotData data = { .type = DOT_DATA };
@@ -20448,23 +20463,24 @@ TEST_F(OxrDynamicObjectTest, tracked_keyboards_are_discovered_as_spaces)
     EXPECT_EQ(locate(space, stage).locationFlags, 0u);
 }
 
-TEST_F(OxrDynamicObjectTest, fb_queries_find_keyboards_too)
+// Horizon OS discovers only stored and room entities: a tracked keyboard is found by
+// xrQuerySpacesFB alone
+TEST_F(OxrDynamicObjectTest, discovery_leaves_out_tracked_keyboards)
 {
     start();
     load();
     track_keyboards();
     ASSERT_NE(sim_add_prop(oxr_get_sim(), { .kind = SIM_PropKind::Keyboard, .pose = zm::POSE_IDENTITY }), 0u);
-    const XrSpaceStorageLocationFilterInfoFB local = { .type = XR_TYPE_SPACE_STORAGE_LOCATION_FILTER_INFO_FB, .location = XR_SPACE_STORAGE_LOCATION_LOCAL_FB };
-    const XrSpaceComponentFilterInfoFB filter     = { .type = XR_TYPE_SPACE_COMPONENT_FILTER_INFO_FB, .next = &local, .componentType = (XrSpaceComponentTypeFB)DOT_COMPONENT };
-    const XrSpaceQueryInfoFB           query      = { .type = XR_TYPE_SPACE_QUERY_INFO_FB, .queryAction = XR_SPACE_QUERY_ACTION_LOAD_FB, .maxResultCount = 8, .filter = (const XrSpaceFilterInfoBaseHeaderFB*)&filter };
-    XrAsyncRequestIdFB                 request_id = 0;
-    ASSERT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&query, &request_id), XR_SUCCESS);
-    XrEventDataBuffer event = {};
-    ASSERT_TRUE(wait_event(XR_TYPE_EVENT_DATA_SPACE_QUERY_RESULTS_AVAILABLE_FB, event));
-    XrSpaceQueryResultFB  result  = {};
-    XrSpaceQueryResultsFB results = { .type = XR_TYPE_SPACE_QUERY_RESULTS_FB, .resultCapacityInput = 1, .results = &result };
-    ASSERT_EQ(scene.xrRetrieveSpaceQueryResultsFB(session, request_id, &results), XR_SUCCESS);
-    EXPECT_EQ(results.resultCountOutput, 1u);
+    XrSpaceQueryResultFB queried[4] = {};
+    ASSERT_EQ(query_dynamic(queried, 4), 1u);
+    XrSpaceDiscoveryResultMETA discovered[4] = {};
+    EXPECT_EQ(discover_dynamic(discovered, 4), 0u);
+    XrSpaceDiscoveryResultMETA all[64] = {};
+    const u32                  count   = discover_all(nullptr, all, 64);
+    for (u32 i = 0; i < count; i++)
+    {
+        EXPECT_NE(all[i].space, queried[0].space) << "discovery without filters returned the keyboard";
+    }
 }
 
 //
