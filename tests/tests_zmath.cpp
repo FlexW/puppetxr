@@ -66,6 +66,69 @@ TEST(Zmath, exact_special_values)
     EXPECT_EQ(zm::abs(-3.0f), 3.0f);
 }
 
+static u32 float_bits (f32 x)
+{
+    u32 bits = 0;
+    memory_copy(&bits, &x, sizeof(bits));
+    return bits;
+}
+
+static f32 float_from_bits (u32 bits)
+{
+    f32 x = 0.0f;
+    memory_copy(&x, &bits, sizeof(x));
+    return x;
+}
+
+TEST(Zmath, nan_results_are_canonical_quiet_nan)
+{
+    const f32 inf  = float_from_bits(0x7F800000u);
+    const f32 ninf = float_from_bits(0xFF800000u);
+    const f32 nnan = float_from_bits(0xFFC00001u);
+    EXPECT_EQ(float_bits(zm::sqrt(-1.0f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::sqrt(nnan)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::sin(inf)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::sin(ninf)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::sin(nnan)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::cos(inf)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::tan(inf)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::atan2(inf, inf)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::atan2(nnan, 1.0f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::asin(2.0f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::acos(-2.0f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::log(-1.0f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::pow(-2.0f, 0.5f)), 0x7FC00000u);
+    EXPECT_EQ(float_bits(zm::fmod(1.0f, 0.0f)), 0x7FC00000u);
+}
+
+TEST(Zmath, round_edge_cases)
+{
+    const f32 below_half = float_from_bits(0x3EFFFFFFu); // 0.49999997f, largest f32 < 0.5
+    EXPECT_EQ(zm::round(below_half), 0.0f);
+    EXPECT_EQ(zm::round(-below_half), 0.0f);
+    EXPECT_EQ(zm::round(0.5f), 1.0f);
+    EXPECT_EQ(zm::round(-0.5f), -1.0f);
+    EXPECT_EQ(zm::round(8388609.0f), 8388609.0f);
+    EXPECT_EQ(zm::round(-8388609.0f), -8388609.0f);
+    EXPECT_EQ(zm::round(8388608.0f), 8388608.0f);
+}
+
+TEST(Zmath, trig_handles_huge_finite_arguments)
+{
+    const f32 values[] = { 1e7f, -1e7f, 1e15f, -1e15f, 1e20f, 1e30f, -1e30f, 3e38f };
+    for (const f32 x : values)
+    {
+        const f32 s = zm::sin(x);
+        const f32 c = zm::cos(x);
+        const f32 t = zm::tan(x);
+        EXPECT_TRUE(zm::is_finite(s)) << x;
+        EXPECT_TRUE(zm::is_finite(c)) << x;
+        EXPECT_TRUE(zm::is_finite(t)) << x;
+        EXPECT_NEAR((f64)s, ::sin((f64)x), 4e-6) << x;
+        EXPECT_NEAR((f64)c, ::cos((f64)x), 4e-6) << x;
+    }
+}
+
 TEST(Zmath, transcendentals_match_libm_within_tolerance)
 {
     expect_close(zm::sin, ::sin, -100.0f, 100.0f, 2e-6);

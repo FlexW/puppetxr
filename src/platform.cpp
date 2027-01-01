@@ -1724,6 +1724,16 @@ b8 os_atomic_compare_swap (OS_Atomic32* atomic, i32 expected, i32 desired)
 {
     return _InterlockedCompareExchange((volatile long*)&atomic->value, desired, expected) == expected;
 }
+
+void* os_atomic_load_ptr (const OS_AtomicPtr* atomic)
+{
+    return _InterlockedCompareExchangePointer((void* volatile*)&atomic->value, nullptr, nullptr);
+}
+
+void os_atomic_store_ptr (OS_AtomicPtr* atomic, void* value)
+{
+    _InterlockedExchangePointer((void* volatile*)&atomic->value, value);
+}
 #else
 i32 os_atomic_load (const OS_Atomic32* atomic)
 {
@@ -1743,6 +1753,16 @@ i32 os_atomic_add (OS_Atomic32* atomic, i32 value)
 b8 os_atomic_compare_swap (OS_Atomic32* atomic, i32 expected, i32 desired)
 {
     return __atomic_compare_exchange_n(&atomic->value, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+void* os_atomic_load_ptr (const OS_AtomicPtr* atomic)
+{
+    return __atomic_load_n(&atomic->value, __ATOMIC_SEQ_CST);
+}
+
+void os_atomic_store_ptr (OS_AtomicPtr* atomic, void* value)
+{
+    __atomic_store_n(&atomic->value, value, __ATOMIC_SEQ_CST);
 }
 #endif
 

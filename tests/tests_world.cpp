@@ -579,6 +579,60 @@ TEST_F(WorldTest, raycast_matches_brute_force_on_a_dense_mesh)
     w_destroy(world);
 }
 
+// A degenerate mesh whose triangles shrink geometrically along Z, then Y, then X forces SAH to
+// peel one triangle per level across 80+ levels; build_bvh must cap tree depth so nearest_hit
+// never overflows stack[W_BVH_STACK]
+TEST_F(WorldTest, bvh_handles_degenerate_deep_geometry_without_overflow)
+{
+    Array<f32> positions = {};
+    Array<u32> indices   = {};
+    defer {
+        positions.release();
+        indices.release();
+    };
+    u32 tris = 0;
+    for (u32 axis = 0; axis < 3; axis++)
+    {
+        f32 s = 1e-34f;
+        for (u32 i = 0; i < 28; i++)
+        {
+            const u32 base = tris * 3;
+            const f32 p[3] = { axis == 0 ? s : 0.0f, axis == 1 ? s : 0.0f, axis == 2 ? s : 0.0f };
+            const f32 q[3] = { axis == 0 ? s : 1e-35f, axis == 1 ? s : 1e-35f, axis == 2 ? s : 1e-35f };
+            positions.add(0.0f);
+            positions.add(0.0f);
+            positions.add(0.0f);
+            positions.add(p[0]);
+            positions.add(p[1]);
+            positions.add(p[2]);
+            positions.add(q[0]);
+            positions.add(q[1]);
+            positions.add(q[2]);
+            indices.add(base);
+            indices.add(base + 1);
+            indices.add(base + 2);
+            tris++;
+            s *= 17.0f;
+        }
+    }
+    // Add one visible target triangle at (0,0,0)-(1,1,0)-(1,0,1) so raycast also checks a hit
+    {
+        const u32 base = tris * 3;
+        positions.add(0.0f); positions.add(0.0f); positions.add(0.0f);
+        positions.add(1.0f); positions.add(1.0f); positions.add(0.0f);
+        positions.add(1.0f); positions.add(0.0f); positions.add(1.0f);
+        indices.add(base); indices.add(base + 1); indices.add(base + 2);
+    }
+
+    W_World* world = parse_with_global_mesh(room, positions, indices);
+    ASSERT_NE(world, nullptr);
+    defer { w_destroy(world); };
+
+    W_RaycastHit hit = {};
+    ASSERT_TRUE(w_raycast(world, { -1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, 100.0f, hit));
+    EXPECT_NEAR(hit.distance, 1.0f, 1e-3f);
+}
+
 // A ray along an axis through a vertex or an edge of a flat grid lies in the planes of BVH node
 // faces, where the slab test multiplied 0 by an infinite inverse direction; the stage origin of
 // a room scanned in small triangles is such a vertex
@@ -1666,6 +1720,59 @@ TEST_F(ModelTest, a_gltf_with_files_or_data_uris_packs_like_its_glb)
     EXPECT_EQ(memcmp(other.data, packed.data, packed.length), 0);
     EXPECT_FALSE(w_pack_model((const u8*)json, strlen(json), nullptr, other)) << "a file without a directory";
     EXPECT_FALSE(w_pack_model_file("/nonexistent/puppetxr/model.glb", other));
+}
+
+// External glTF URIs must stay within the document's directory and reject parent-directory traversal
+TEST_F(ModelTest, a_gltf_rejects_parent_directory_uris)
+{
+    u8 bin[CUBE_BIN_SIZE];
+    cube_bin(bin);
+
+    char dir[OS_MAX_PATH];
+    ASSERT_TRUE(os_create_temp_directory("puppetxr_model_traverse", dir, sizeof(dir)));
+    defer { os_delete_tree(dir); };
+    char sub[OS_MAX_PATH];
+    cstr_format(sub, sizeof(sub), "%s/sub", dir);
+    ASSERT_TRUE(os_create_directory(sub));
+    char nested[OS_MAX_PATH];
+    cstr_format(nested, sizeof(nested), "%s/nested", sub);
+    ASSERT_TRUE(os_create_directory(nested));
+
+    char secret[OS_MAX_PATH];
+    cstr_format(secret, sizeof(secret), "%s/secret.bin", dir);
+    ASSERT_TRUE(os_write_file(secret, bin, sizeof(bin)));
+    char local[OS_MAX_PATH];
+    cstr_format(local, sizeof(local), "%s/cube.bin", sub);
+    ASSERT_TRUE(os_write_file(local, bin, sizeof(bin)));
+
+    const char* bad_uris[] = {
+        "../secret.bin",
+        "%2e%2e/secret.bin",
+        "nested/../../secret.bin",
+        "\\u002e\\u002e/secret.bin",
+        "..\\\\secret.bin",
+    };
+    Array<u8> packed = {};
+    defer { packed.release(); };
+    for (const char* bad : bad_uris)
+    {
+        char replacement[256];
+        cstr_format(replacement, sizeof(replacement), "{\"byteLength\":308,\"uri\":\"%s\"}", bad);
+        char json[4096];
+        replaced(CUBE_JSON, "{\"byteLength\":308}", replacement, json);
+        char gltf[OS_MAX_PATH];
+        cstr_format(gltf, sizeof(gltf), "%s/bad.gltf", sub);
+        ASSERT_TRUE(os_write_file(gltf, json, strlen(json)));
+        EXPECT_FALSE(w_pack_model_file(gltf, packed)) << "URI escaped directory: " << bad;
+    }
+
+    // A normal relative path inside the directory still works
+    char json[4096];
+    replaced(CUBE_JSON, "{\"byteLength\":308}", "{\"byteLength\":308,\"uri\":\"./cube.bin\"}", json);
+    char gltf[OS_MAX_PATH];
+    cstr_format(gltf, sizeof(gltf), "%s/ok.gltf", sub);
+    ASSERT_TRUE(os_write_file(gltf, json, strlen(json)));
+    EXPECT_TRUE(w_pack_model_file(gltf, packed));
 }
 
 TEST_F(ModelTest, nodes_place_their_meshes)

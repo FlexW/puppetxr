@@ -214,6 +214,12 @@ struct OS_Atomic32
     volatile i32 value;
 };
 
+// Pointer for several threads; every operation is sequentially consistent
+struct OS_AtomicPtr
+{
+    void* volatile value;
+};
+
 // The clock apps hand to the time conversion extensions
 enum class OS_NativeClock : u8
 {
@@ -472,6 +478,8 @@ i32           os_atomic_load        (const OS_Atomic32* atomic);
 void          os_atomic_store       (OS_Atomic32* atomic, i32 value);
 i32           os_atomic_add         (OS_Atomic32* atomic, i32 value); // returns the value before
 b8            os_atomic_compare_swap (OS_Atomic32* atomic, i32 expected, i32 desired);
+void*         os_atomic_load_ptr    (const OS_AtomicPtr* atomic);
+void          os_atomic_store_ptr   (OS_AtomicPtr* atomic, void* value);
 
 // Zone profiler (docs/profiling.md): a capture writes a Chrome trace of every zone that began and
 // ended while it ran, and logs the zones of the most total time. Stopped, a zone costs one atomic

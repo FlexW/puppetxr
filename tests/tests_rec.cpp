@@ -1412,3 +1412,94 @@ TEST_F(RecTest, header_records_the_hand_tracking_cone)
     rec_apply_header(rec_header(recording), replayed);
     EXPECT_FLOAT_EQ(replayed.hand_tracking_fov_degrees, 100.0f);
 }
+
+// Identical props and face states with different struct padding bytes must not trigger spurious
+// diffs in rec_writer_append
+TEST_F(RecTest, unchanged_face_and_props_with_different_padding_are_not_rewritten)
+{
+    REC_Header header = make_header();
+    header.initial.state.props_present = true;
+    header.initial.state.props_count   = 1;
+    memset(&header.initial.state.props[0], 0xAA, sizeof(SIM_Prop));
+    header.initial.state.props[0].id     = 1;
+    header.initial.state.props[0].kind   = SIM_PropKind::QrCode;
+    header.initial.state.props[0].motion = SIM_PropMotion::Still;
+    header.initial.state.props[0].pose   = zm::POSE_IDENTITY;
+    header.initial.state.props[0].target = {};
+    header.initial.state.props[0].radius = 0.0f;
+    header.initial.state.props[0].speed  = 0.0f;
+    header.initial.state.props[0].size   = 0.1f;
+    header.initial.state.props[0].start  = 0;
+    cstr_copy(header.initial.state.props[0].text, sizeof(header.initial.state.props[0].text), "qr");
+    header.initial.state.props[0].scale = 1.0f;
+    header.initial.state.props[0].model[0] = 0;
+
+    header.initial.state.face_present = true;
+    memset(&header.initial.state.face, 0xAA, sizeof(SIM_FaceState));
+    for (u32 i = 0; i < SIM_FACE_EXPRESSION_COUNT; i++)
+    {
+        header.initial.state.face.weights[i] = 0.0f;
+    }
+    for (u32 i = 0; i < SIM_FACE_VISEME_COUNT; i++)
+    {
+        header.initial.state.face.visemes[i] = 0.0f;
+    }
+    header.initial.state.face.confidences[0] = 1.0f;
+    header.initial.state.face.confidences[1] = 1.0f;
+    header.initial.state.face.blink          = true;
+    header.initial.state.face.look_at        = false;
+    header.initial.state.face.target         = {};
+    header.initial.state.face.gaze_yaw       = 0.0f;
+    header.initial.state.face.gaze_pitch     = 0.0f;
+
+    char path[OS_MAX_PATH];
+    temp_path(path, sizeof(path), "puppetxr_test_padding_diff.xrrec");
+    REC_Writer* writer = rec_writer_create(path, header);
+    ASSERT_NE(writer, nullptr);
+
+    SIM_FrameState frame = header.initial.state;
+    // Same field values, different padding bytes (0x55 vs 0xAA)
+    memset(&frame.props[0], 0x55, sizeof(SIM_Prop));
+    frame.props[0].id     = 1;
+    frame.props[0].kind   = SIM_PropKind::QrCode;
+    frame.props[0].motion = SIM_PropMotion::Still;
+    frame.props[0].pose   = zm::POSE_IDENTITY;
+    frame.props[0].target = {};
+    frame.props[0].radius = 0.0f;
+    frame.props[0].speed  = 0.0f;
+    frame.props[0].size   = 0.1f;
+    frame.props[0].start  = 0;
+    cstr_copy(frame.props[0].text, sizeof(frame.props[0].text), "qr");
+    frame.props[0].scale    = 1.0f;
+    frame.props[0].model[0] = 0;
+
+    memset(&frame.face, 0x55, sizeof(SIM_FaceState));
+    for (u32 i = 0; i < SIM_FACE_EXPRESSION_COUNT; i++)
+    {
+        frame.face.weights[i] = 0.0f;
+    }
+    for (u32 i = 0; i < SIM_FACE_VISEME_COUNT; i++)
+    {
+        frame.face.visemes[i] = 0.0f;
+    }
+    frame.face.confidences[0] = 1.0f;
+    frame.face.confidences[1] = 1.0f;
+    frame.face.blink          = true;
+    frame.face.look_at        = false;
+    frame.face.target         = {};
+    frame.face.gaze_yaw       = 0.0f;
+    frame.face.gaze_pitch     = 0.0f;
+
+    ASSERT_TRUE(rec_writer_append(writer, 1, 1, frame));
+    ASSERT_TRUE(rec_writer_close(writer));
+
+    REC_Recording* recording = rec_load(path);
+    ASSERT_NE(recording, nullptr);
+    defer { rec_release(recording); };
+    u64            idx   = 0;
+    u64            hash  = 0;
+    SIM_FrameState read  = {};
+    ASSERT_TRUE(rec_read_frame(recording, 0, idx, hash, read));
+    EXPECT_FALSE(read.props_present) << "identical prop with different padding should not rewrite";
+    EXPECT_FALSE(read.face_present) << "identical face with different padding should not rewrite";
+}

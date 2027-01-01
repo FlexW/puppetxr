@@ -446,6 +446,69 @@ TEST_F(OxrTest, runtime_state_is_released_once_no_instance_is_alive)
     frame();
 }
 
+namespace
+{
+struct RuntimeInitRace
+{
+    OS_Atomic32 ready;
+    OS_Atomic32 go;
+    OS_Atomic32 ok;
+};
+} // namespace
+
+static i32 concurrent_runtime_init_worker (void* user)
+{
+    RuntimeInitRace& state = *(RuntimeInitRace*)user;
+    os_atomic_add(&state.ready, 1);
+    while (os_atomic_load(&state.go) == 0)
+    {
+    }
+    const XrNegotiateLoaderInfo loader = {
+        .structType          = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO,
+        .structVersion       = XR_LOADER_INFO_STRUCT_VERSION,
+        .structSize          = sizeof(XrNegotiateLoaderInfo),
+        .minInterfaceVersion = 1,
+        .maxInterfaceVersion = 1,
+        .minApiVersion       = XR_MAKE_VERSION(1, 0, 0),
+        .maxApiVersion       = XR_MAKE_VERSION(1, 1, 999),
+    };
+    XrNegotiateRuntimeRequest request = {
+        .structType    = XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST,
+        .structVersion = XR_RUNTIME_INFO_STRUCT_VERSION,
+        .structSize    = sizeof(XrNegotiateRuntimeRequest),
+    };
+    if (xrNegotiateLoaderRuntimeInterface(&loader, &request) == XR_SUCCESS)
+    {
+        oxr_lock();
+        oxr_unlock();
+        os_atomic_add(&state.ok, 1);
+    }
+    return 0;
+}
+
+TEST_F(OxrTest, concurrent_runtime_init_is_thread_safe)
+{
+    ASSERT_TRUE(oxr_release_runtime());
+    RuntimeInitRace state      = {};
+    OS_Thread*      threads[8] = {};
+    for (u32 i = 0; i < ARRAY_SIZE(threads); i++)
+    {
+        threads[i] = os_thread_create("rt_init", concurrent_runtime_init_worker, &state);
+        ASSERT_NE(threads[i], nullptr);
+    }
+    while (os_atomic_load(&state.ready) < (i32)ARRAY_SIZE(threads))
+    {
+        os_sleep_ns(100000);
+    }
+    os_atomic_store(&state.go, 1);
+    for (OS_Thread* thread : threads)
+    {
+        EXPECT_EQ(os_thread_join(thread), 0);
+    }
+    EXPECT_EQ(os_atomic_load(&state.ok), (i32)ARRAY_SIZE(threads));
+    EXPECT_TRUE(oxr_release_runtime());
+}
+
 // Every xrEndFrame after the first keeps the time since the last one and how much of it puppetxr
 // held its lock, in a ring of the last UI_FRAME_TIMES frames for the performance tab
 TEST_F(OxrTest, frames_are_timed_for_the_performance_tab)
@@ -1006,6 +1069,72 @@ TEST_F(OxrTraceTest, long_arrays_end_with_how_many_were_left_out)
     const char* line = traced("xrSuggestInteractionProfileBindings(");
     ASSERT_NE(line, nullptr);
     EXPECT_NE(cstr_find(line, "binding=/user/hand/left/input/select/click}, ... 2 more]"), nullptr) << line;
+}
+
+namespace
+{
+struct TraceRaceArgs
+{
+    PFN_xrGetInstanceProcAddr gipa;
+    XrInstance                instance;
+    PFN_xrStringToPath        string_to_path;
+    OS_Atomic32               stop;
+};
+} // namespace
+
+static i32 trace_lookup_worker (void* user)
+{
+    TraceRaceArgs& args = *(TraceRaceArgs*)user;
+    while (os_atomic_load(&args.stop) == 0)
+    {
+        PFN_xrVoidFunction fn = nullptr;
+        args.gipa(args.instance, "xrStringToPath", &fn);
+    }
+    return 0;
+}
+
+// Tracing must not dereference NULL entries in pointer arrays (e.g. layers) or NULL count
+// pointers, and concurrent xrGetInstanceProcAddr lookups must not race with traced calls
+TEST_F(OxrTraceTest, null_pointers_and_concurrent_lookups_are_safe)
+{
+    create_headless_instance();
+    create_session();
+    begin_session();
+    XrFrameState state = { .type = XR_TYPE_FRAME_STATE };
+    ASSERT_EQ(xr.xrWaitFrame(session, nullptr, &state), XR_SUCCESS);
+    ASSERT_EQ(xr.xrBeginFrame(session, nullptr), XR_SUCCESS);
+
+    const XrCompositionLayerBaseHeader* layers[1] = { nullptr };
+    const XrFrameEndInfo                end_info  = {
+        .type                 = XR_TYPE_FRAME_END_INFO,
+        .displayTime          = state.predictedDisplayTime,
+        .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
+        .layerCount           = 1,
+        .layers               = layers,
+    };
+    EXPECT_EQ(xr.xrEndFrame(session, &end_info), XR_ERROR_LAYER_INVALID);
+    const char* end_line = traced("xrEndFrame(");
+    ASSERT_NE(end_line, nullptr);
+    EXPECT_NE(cstr_find(end_line, "layers=[NULL]"), nullptr) << end_line;
+
+    // Finish the frame cleanly so TearDown sees no dangling frame
+    const XrFrameEndInfo valid_end = { .type = XR_TYPE_FRAME_END_INFO, .displayTime = state.predictedDisplayTime, .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE };
+    ASSERT_EQ(xr.xrEndFrame(session, &valid_end), XR_SUCCESS);
+
+    XrPath left = XR_NULL_PATH;
+    ASSERT_EQ(xr.xrStringToPath(instance, "/user/hand/left", &left), XR_SUCCESS);
+    EXPECT_EQ(xr.xrPathToString(instance, left, 0, nullptr, nullptr), XR_ERROR_VALIDATION_FAILURE);
+
+    TraceRaceArgs args = { .gipa = gipa, .instance = instance, .string_to_path = xr.xrStringToPath };
+    OS_Thread*    t    = os_thread_create("trace_gipa", trace_lookup_worker, &args);
+    ASSERT_NE(t, nullptr);
+    for (u32 i = 0; i < 200; i++)
+    {
+        XrPath p = XR_NULL_PATH;
+        EXPECT_EQ(args.string_to_path(instance, "/user/hand/right", &p), XR_SUCCESS);
+    }
+    os_atomic_store(&args.stop, 1);
+    EXPECT_EQ(os_thread_join(t), 0);
 }
 
 // A trace of everything logs a hundred calls a frame; the filter keeps the ones a question needs
@@ -17494,6 +17623,81 @@ TEST_F(OxrMetalRealWindowTest, a_new_instance_on_the_main_thread_keeps_its_windo
     EXPECT_TRUE(os_window_shown(oxr_get_runtime()->window)) << "the old instance's stop closed the new window";
 }
 
+namespace
+{
+struct EndFrameLockProbe
+{
+    OS_Semaphore* start_lock;
+    OS_Atomic32   ran;
+    OS_Atomic32   acquired;
+};
+} // namespace
+
+static i32 end_frame_lock_worker (void* user)
+{
+    EndFrameLockProbe& probe = *(EndFrameLockProbe*)user;
+    os_semaphore_wait(probe.start_lock);
+    oxr_lock();
+    os_atomic_store(&probe.acquired, 1);
+    oxr_unlock();
+    return 0;
+}
+
+static void end_frame_pump_probe (void* user)
+{
+    EndFrameLockProbe& probe = *(EndFrameLockProbe*)user;
+    os_atomic_store(&probe.ran, 1);
+    os_semaphore_signal(probe.start_lock);
+    const u64 begin = os_monotonic_ns();
+    while (os_atomic_load(&probe.acquired) == 0 && os_monotonic_ns() - begin < 500000000ull)
+    {
+        os_sleep_ns(1000000);
+    }
+}
+
+static i32 post_probe_from_worker (void* user)
+{
+    os_post_to_window_thread(end_frame_pump_probe, user);
+    return 0;
+}
+
+// Regression: xrEndFrame on the window thread ran window_tick -> os_pump_window_events while still
+// holding the runtime mutex, deadlocking any callback or app tick that waited on another thread
+// trying to take the runtime lock
+TEST_F(OxrMetalRealWindowTest, end_frame_on_window_thread_pumps_events_without_runtime_lock)
+{
+    if (os_is_headless())
+    {
+        GTEST_SKIP() << "no display";
+    }
+    create_metal_session();
+    begin_session();
+    ASSERT_TRUE(os_is_window_thread());
+
+    EndFrameLockProbe probe = { .start_lock = os_semaphore_create(0) };
+    defer { os_semaphore_destroy(probe.start_lock); };
+    OS_Thread* locker = os_thread_create("lock_probe", end_frame_lock_worker, &probe);
+    ASSERT_NE(locker, nullptr);
+    OS_Thread* poster = os_thread_create("post_probe", post_probe_from_worker, &probe);
+    ASSERT_NE(poster, nullptr);
+    EXPECT_EQ(os_thread_join(poster), 0);
+
+    XrFrameState state = { .type = XR_TYPE_FRAME_STATE };
+    ASSERT_EQ(xr.xrWaitFrame(session, nullptr, &state), XR_SUCCESS);
+    ASSERT_EQ(xr.xrBeginFrame(session, nullptr), XR_SUCCESS);
+    const XrFrameEndInfo end_info = { .type = XR_TYPE_FRAME_END_INFO, .displayTime = state.predictedDisplayTime, .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE };
+    ASSERT_EQ(xr.xrEndFrame(session, &end_info), XR_SUCCESS);
+
+    EXPECT_EQ(os_atomic_load(&probe.ran), 1) << "posted callback should run during xrEndFrame's window tick";
+    EXPECT_EQ(os_atomic_load(&probe.acquired), 1) << "runtime lock was still held during os_pump_window_events";
+    // If probe never ran, unblock locker before joining
+    if (os_atomic_load(&probe.ran) == 0)
+    {
+        os_semaphore_signal(probe.start_lock);
+    }
+    EXPECT_EQ(os_thread_join(locker), 0);
+}
+
 //
 // Face and eye tracking: XR_FB_face_tracking2, XR_FB_face_tracking, XR_META_face_tracking_visemes,
 // XR_FB_eye_tracking_social
@@ -20497,6 +20701,41 @@ TEST_F(OxrDynamicObjectTest, discovery_leaves_out_tracked_keyboards)
     {
         EXPECT_NE(all[i].space, queried[0].space) << "discovery without filters returned the keyboard";
     }
+}
+
+// A tracked keyboard prop advertises Bounded2D; xrGetSpaceBoundary2DFB must return its 2D rect
+// instead of indexing runtime()->world (which is NULL when room is none)
+TEST_F(OxrDynamicObjectTest, tracked_keyboard_supports_boundary_2d)
+{
+    os_set_env("PUPPETXR_ROOM", "none");
+    defer { os_unset_env("PUPPETXR_ROOM"); };
+    start();
+    load();
+    track_keyboards();
+    const u32 id = sim_add_prop(oxr_get_sim(), { .kind = SIM_PropKind::Keyboard, .pose = zm::POSE_IDENTITY });
+    ASSERT_NE(id, 0u);
+    XrSpaceQueryResultFB queried[4] = {};
+    ASSERT_EQ(query_dynamic(queried, 4), 1u);
+    const XrSpace space = queried[0].space;
+
+    const XrSpaceComponentStatusSetInfoFB enable = { .type = XR_TYPE_SPACE_COMPONENT_STATUS_SET_INFO_FB, .componentType = XR_SPACE_COMPONENT_TYPE_BOUNDED_2D_FB, .enabled = XR_TRUE };
+    XrAsyncRequestIdFB                    req    = 0;
+    scene.xrSetSpaceComponentStatusFB(space, &enable, &req);
+
+    XrBoundary2DFB boundary = { .type = XR_TYPE_BOUNDARY_2D_FB };
+    ASSERT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_SUCCESS);
+    ASSERT_EQ(boundary.vertexCountOutput, 4u);
+    XrVector2f vertices[4]       = {};
+    boundary.vertexCapacityInput = 4;
+    boundary.vertices            = vertices;
+    ASSERT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_SUCCESS);
+    EXPECT_NEAR(vertices[0].x, -0.15f, 1e-5f);
+    EXPECT_NEAR(vertices[0].y, -0.056f, 1e-5f);
+    EXPECT_NEAR(vertices[2].x, 0.15f, 1e-5f);
+    EXPECT_NEAR(vertices[2].y, 0.056f, 1e-5f);
+
+    ASSERT_TRUE(sim_remove_prop(oxr_get_sim(), id));
+    EXPECT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB);
 }
 
 //

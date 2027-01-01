@@ -43,7 +43,8 @@ struct OXR_Startup
 // Statics
 //
 
-static OXR_Runtime*     g_runtime;
+static OS_AtomicPtr     g_runtime;
+static OS_Mutex*        g_runtime_init_mutex;
 static OXR_ControlHooks g_control_hooks;
 static OXR_Startup      oxr_startup;
 
@@ -424,12 +425,20 @@ static void profile_components (OXR_Profile profile, SIM_Controller hardware, SI
 
 static OXR_Runtime* runtime ()
 {
-    if (!g_runtime)
+    OXR_Runtime* rt = (OXR_Runtime*)os_atomic_load_ptr(&g_runtime);
+    if (!rt)
     {
-        g_runtime        = (OXR_Runtime*)os_memory_alloc(sizeof(OXR_Runtime));
-        g_runtime->mutex = os_mutex_create();
+        os_mutex_lock(g_runtime_init_mutex);
+        rt = (OXR_Runtime*)os_atomic_load_ptr(&g_runtime);
+        if (!rt)
+        {
+            rt        = (OXR_Runtime*)os_memory_alloc(sizeof(OXR_Runtime));
+            rt->mutex = os_mutex_create();
+            os_atomic_store_ptr(&g_runtime, rt);
+        }
+        os_mutex_unlock(g_runtime_init_mutex);
     }
-    return g_runtime;
+    return rt;
 }
 
 static u64 encode_handle (OXR_HandleType type, u64 value)
@@ -3880,7 +3889,17 @@ OXR_Runtime* oxr_get_runtime ()
 
 b8 oxr_release_runtime ()
 {
-    OXR_Runtime* rt = g_runtime;
+    if (g_runtime_init_mutex)
+    {
+        os_mutex_lock(g_runtime_init_mutex);
+    }
+    defer {
+        if (g_runtime_init_mutex)
+        {
+            os_mutex_unlock(g_runtime_init_mutex);
+        }
+    };
+    OXR_Runtime* rt = (OXR_Runtime*)os_atomic_load_ptr(&g_runtime);
     if (!rt)
     {
         return true;
@@ -3937,9 +3956,9 @@ b8 oxr_release_runtime ()
     rt->render_model_assets.release();
     w_destroy_model(rt->keyboard_shape);
     w_destroy_model(rt->plate_shape);
+    os_atomic_store_ptr(&g_runtime, nullptr);
     os_mutex_destroy(rt->mutex);
     os_memory_release(rt);
-    g_runtime = nullptr;
     os_release();
     return true;
 }
@@ -3953,9 +3972,16 @@ namespace
 
 struct ReleaseRuntimeOnUnload
 {
+    ReleaseRuntimeOnUnload ()
+    {
+        g_runtime_init_mutex = os_mutex_create();
+    }
+
     ~ReleaseRuntimeOnUnload ()
     {
         oxr_release_runtime();
+        os_mutex_destroy(g_runtime_init_mutex);
+        g_runtime_init_mutex = nullptr;
     }
 };
 
@@ -6694,20 +6720,21 @@ static void window_tick (void* user) // NOLINT(misc-const-correctness): OS_Windo
 #endif
 }
 
-// Runs the tick at once where the frame ended on the window thread, else posts one
-static void schedule_window_tick (OXR_Runtime* rt)
+// Posts the window tick from other threads; on the window thread returns true so the caller runs
+// it after releasing the runtime lock (os_pump_window_events must not run with the lock held)
+static b8 schedule_window_tick (OXR_Runtime* rt)
 {
     if (!rt->window || rt->window_tick_pending)
     {
-        return;
-    }
-    if (os_is_window_thread())
-    {
-        window_tick(nullptr);
-        return;
+        return false;
     }
     rt->window_tick_pending = true;
+    if (os_is_window_thread())
+    {
+        return true;
+    }
     os_post_to_window_thread(window_tick, nullptr);
+    return false;
 }
 
 static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrWaitFrame (XrSession session, const XrFrameWaitInfo* info, XrFrameState* state)
@@ -7574,9 +7601,9 @@ static void passthrough_frame_events (OXR_Session* sess, XrSession session)
     }
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const XrFrameEndInfo* info)
+static XrResult end_frame_locked (XrSession session, const XrFrameEndInfo* info, b8& out_window_tick)
 {
-    const OXR_Lock lock(__func__);
+    const OXR_Lock lock("oxr_xrEndFrame");
     OXR_GET_SESSION(sess, session);
     defer { forget_retired_spaces(session_handle(session)); };
     OXR_CHECK_TYPE(info, XR_TYPE_FRAME_END_INFO);
@@ -7727,7 +7754,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
     // holds for the seconds an engine takes to start. Showing maximizes it, so the frame after is
     // drawn at the shown size, not stretched from the hidden one
     present_frame(rt, sess);
-    schedule_window_tick(rt);
+    out_window_tick = schedule_window_tick(rt);
     if (info->layerCount > 0)
     {
         startup_log();
@@ -7747,6 +7774,17 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const X
         request_exit(sess, session_handle(session));
     }
     return XR_SUCCESS;
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrEndFrame (XrSession session, const XrFrameEndInfo* info)
+{
+    b8             run_window_tick = false;
+    const XrResult result          = end_frame_locked(session, info, run_window_tick);
+    if (run_window_tick)
+    {
+        window_tick(nullptr);
+    }
+    return result;
 }
 
 // Time 0 is invalid (the CTS checks it); with accept_time_zero it is the latest time, for
@@ -9903,6 +9941,26 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrGetSpaceBoundary2DFB (XrSession sess
     if (!component_enabled(target, OXR_Component::Bounded2D))
     {
         return XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB;
+    }
+    if (target->kind == OXR_SpaceKind::Prop)
+    {
+        const SIM_Prop* prop = find_prop(runtime()->sim, target->prop);
+        if (!prop)
+        {
+            return XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB;
+        }
+        const Vec3     extent  = tracked_prop_extent(*prop);
+        const Vec2     half    = { 0.5f * extent.x, 0.5f * extent.y };
+        const Vec2     rect[4] = { { -half.x, -half.y }, { half.x, -half.y }, { half.x, half.y }, { -half.x, half.y } };
+        const XrResult result  = oxr_two_call(boundary->vertexCapacityInput, &boundary->vertexCountOutput, boundary->vertices, 4);
+        if (result == XR_SUCCESS && boundary->vertexCapacityInput > 0)
+        {
+            for (u32 i = 0; i < 4; i++)
+            {
+                boundary->vertices[i] = { rect[i].x, rect[i].y };
+            }
+        }
+        return result;
     }
     const W_World*  world  = runtime()->world;
     const W_Entity& entity = w_entity(world, target->entity);

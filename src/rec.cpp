@@ -1566,6 +1566,45 @@ b8 rec_writer_append_model (REC_Writer* writer, u64 frame_index, const SIM_Model
     return !writer->failed;
 }
 
+// Field-by-field comparisons avoid reading uninitialized struct padding bytes
+static b8 prop_equal (const SIM_Prop& a, const SIM_Prop& b)
+{
+    return a.id == b.id &&
+           a.kind == b.kind &&
+           a.motion == b.motion &&
+           memory_equal(&a.pose, &b.pose, sizeof(a.pose)) &&
+           memory_equal(&a.target, &b.target, sizeof(a.target)) &&
+           memory_equal(&a.radius, &b.radius, sizeof(a.radius)) &&
+           memory_equal(&a.speed, &b.speed, sizeof(a.speed)) &&
+           memory_equal(&a.size, &b.size, sizeof(a.size)) &&
+           a.start == b.start &&
+           cstr_equal(a.text, b.text) &&
+           memory_equal(&a.scale, &b.scale, sizeof(a.scale)) &&
+           cstr_equal(a.model, b.model);
+}
+
+static b8 body_equal (const SIM_BodyState& a, const SIM_BodyState& b)
+{
+    return memory_equal(&a.height, &b.height, sizeof(a.height)) &&
+           memory_equal(a.bone_scales, b.bone_scales, sizeof(a.bone_scales)) &&
+           memory_equal(a.rotations, b.rotations, sizeof(a.rotations)) &&
+           memory_equal(a.confidences, b.confidences, sizeof(a.confidences)) &&
+           memory_equal(a.tracked, b.tracked, sizeof(a.tracked)) &&
+           memory_equal(a.limbs, b.limbs, sizeof(a.limbs));
+}
+
+static b8 face_equal (const SIM_FaceState& a, const SIM_FaceState& b)
+{
+    return memory_equal(a.weights, b.weights, sizeof(a.weights)) &&
+           memory_equal(a.visemes, b.visemes, sizeof(a.visemes)) &&
+           memory_equal(a.confidences, b.confidences, sizeof(a.confidences)) &&
+           a.blink == b.blink &&
+           a.look_at == b.look_at &&
+           memory_equal(&a.target, &b.target, sizeof(a.target)) &&
+           memory_equal(&a.gaze_yaw, &b.gaze_yaw, sizeof(a.gaze_yaw)) &&
+           memory_equal(&a.gaze_pitch, &b.gaze_pitch, sizeof(a.gaze_pitch));
+}
+
 b8 rec_writer_append (REC_Writer* writer, u64 frame_index, u64 state_hash, const SIM_FrameState& state)
 {
     ASSERT(writer);
@@ -1576,19 +1615,19 @@ b8 rec_writer_append (REC_Writer* writer, u64 frame_index, u64 state_hash, const
     b8 changed = state.props_present && state.props_count != writer->props_count;
     for (u32 i = 0; state.props_present && !changed && i < state.props_count; i++)
     {
-        changed = !memory_equal(&state.props[i], &writer->props[i], sizeof(SIM_Prop));
+        changed = !prop_equal(state.props[i], writer->props[i]);
     }
     if (changed)
     {
         writer->props_count = state.props_count;
         memory_copy(writer->props, state.props, sizeof(SIM_Prop) * state.props_count);
     }
-    const b8 body_changed = state.body_present && !memory_equal(&state.body, &writer->body, sizeof(state.body));
+    const b8 body_changed = state.body_present && !body_equal(state.body, writer->body);
     if (body_changed)
     {
         writer->body = state.body;
     }
-    const b8 face_changed = state.face_present && !memory_equal(&state.face, &writer->face, sizeof(state.face));
+    const b8 face_changed = state.face_present && !face_equal(state.face, writer->face);
     if (face_changed)
     {
         writer->face = state.face;

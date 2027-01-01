@@ -7,6 +7,11 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- Fixed: BVH construction caps tree depth to the traversal stack bound and clamps degenerate centroid bins, preventing stack buffer overflows on deep staircase meshes.
+- Fixed: external `.gltf` URIs reject `..` path traversal segments (including JSON and percent-encoded forms).
+- Fixed: `xrGetSpaceBoundary2DFB` handles tracked prop spaces instead of dereferencing room geometry (which crashed when `room` was `none`), `xrEndFrame` on the window thread releases the runtime lock before pumping window events, runtime initialization is thread-safe, and API tracing checks for null pointers in pointer arrays and count outputs while loading wrapped pointers atomically.
+- Fixed: `zmath` returns canonical quiet NaNs (`0x7fc00000`) across architectures, fixes `round()` at `0.5 - 1 ulp` and odd integers `>= 2^23`, and uses Payne-Hanek range reduction for large finite trig arguments without integer overflow.
+- Fixed: replayed invalid body shapes no longer bump `body_generation`, restoring a snapshot resets `body_generation` so replays match live hashes, and state hashing and recording diffs compare `SIM_BodyState`, `SIM_FaceState`, and `SIM_Prop` field by field instead of reading struct padding bytes.
 - Tracked keyboards (`XR_META_dynamic_object_tracker`) are found by `xrQuerySpacesFB` only, no longer by `xrDiscoverSpacesMETA`, as on Horizon OS. An app that discovers them works here and not on a headset; it now finds none here either.
 - `xrQuerySpacesFB` refuses a `maxResultCount` above `INT32_MAX` (such as `UINT32_MAX`) with `XR_ERROR_VALIDATION_FAILURE`, as Horizon OS does: it reads the count as a signed int. A query that asked for `UINT32_MAX` results worked here and failed on a headset.
 

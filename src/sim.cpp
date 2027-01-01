@@ -5902,9 +5902,10 @@ static void interpolate (const SIM_Sample& a, const SIM_Sample& b, i64 time, SIM
 static void apply_body (SIM_Sim* sim, const SIM_BodyState& state)
 {
     SIM_BodyState& body  = sim->body;
-    const b8       shape = state.height != body.height || !memory_equal(state.bone_scales, body.bone_scales, sizeof(body.bone_scales));
+    b8             shape = false;
     if (zm::is_finite(state.height) && state.height >= SIM_BODY_MIN_HEIGHT && state.height <= SIM_BODY_MAX_HEIGHT)
     {
+        shape       = state.height != body.height;
         body.height = state.height;
     }
     for (u32 j = 0; j < SIM_BODY_JOINT_COUNT; j++)
@@ -5913,6 +5914,7 @@ static void apply_body (SIM_Sim* sim, const SIM_BodyState& state)
         const Quat rotation = state.rotations[j];
         if (zm::is_finite(scale) && scale >= SIM_BODY_MIN_SCALE && scale <= SIM_BODY_MAX_SCALE && (scale == 1.0f || body_scalable(j)))
         {
+            shape               = shape || scale != body.bone_scales[j];
             body.bone_scales[j] = scale;
         }
         if (zm::is_finite(zm::length(rotation)) && zm::near(zm::length(rotation), 1.0f, 1e-3f))
@@ -6042,6 +6044,7 @@ void sim_restore_snapshot (SIM_Sim* sim, const SIM_Snapshot& snapshot)
 {
     ASSERT(sim);
     apply_state(sim, snapshot.state);
+    sim->body_generation = 0;
     for (u32 i = 0; i < (u32)SIM_Device::Count; i++)
     {
         const Pose previous           = snapshot.previous_poses[i];
@@ -8132,24 +8135,26 @@ void sim_default_face (SIM_FaceState& out_state)
 void sim_set_face (SIM_Sim* sim, const SIM_FaceState& state)
 {
     ASSERT(sim);
-    SIM_FaceState& face = sim->face;
+    const SIM_FaceState& prev = sim->face;
+    SIM_FaceState        next = {};
     for (u32 e = 0; e < SIM_FACE_EXPRESSION_COUNT; e++)
     {
-        face.weights[e] = zm::is_finite(state.weights[e]) ? zm::clamp(state.weights[e], 0.0f, 1.0f) : face.weights[e];
+        next.weights[e] = zm::is_finite(state.weights[e]) ? zm::clamp(state.weights[e], 0.0f, 1.0f) : prev.weights[e];
     }
     for (u32 v = 0; v < SIM_FACE_VISEME_COUNT; v++)
     {
-        face.visemes[v] = zm::is_finite(state.visemes[v]) ? zm::clamp(state.visemes[v], 0.0f, 1.0f) : face.visemes[v];
+        next.visemes[v] = zm::is_finite(state.visemes[v]) ? zm::clamp(state.visemes[v], 0.0f, 1.0f) : prev.visemes[v];
     }
     for (u32 c = 0; c < 2; c++)
     {
-        face.confidences[c] = zm::is_finite(state.confidences[c]) ? zm::clamp(state.confidences[c], 0.0f, 1.0f) : face.confidences[c];
+        next.confidences[c] = zm::is_finite(state.confidences[c]) ? zm::clamp(state.confidences[c], 0.0f, 1.0f) : prev.confidences[c];
     }
-    face.blink      = state.blink;
-    face.gaze_yaw   = zm::is_finite(state.gaze_yaw) ? zm::clamp(state.gaze_yaw, -SIM_FACE_MAX_GAZE_YAW, SIM_FACE_MAX_GAZE_YAW) : face.gaze_yaw;
-    face.gaze_pitch = zm::is_finite(state.gaze_pitch) ? zm::clamp(state.gaze_pitch, -SIM_FACE_MAX_GAZE_PITCH, SIM_FACE_MAX_GAZE_PITCH) : face.gaze_pitch;
-    face.look_at    = state.look_at && zm::is_finite(state.target.x) && zm::is_finite(state.target.y) && zm::is_finite(state.target.z);
-    face.target     = face.look_at ? state.target : Vec3{};
+    next.blink      = state.blink;
+    next.gaze_yaw   = zm::is_finite(state.gaze_yaw) ? zm::clamp(state.gaze_yaw, -SIM_FACE_MAX_GAZE_YAW, SIM_FACE_MAX_GAZE_YAW) : prev.gaze_yaw;
+    next.gaze_pitch = zm::is_finite(state.gaze_pitch) ? zm::clamp(state.gaze_pitch, -SIM_FACE_MAX_GAZE_PITCH, SIM_FACE_MAX_GAZE_PITCH) : prev.gaze_pitch;
+    next.look_at    = state.look_at && zm::is_finite(state.target.x) && zm::is_finite(state.target.y) && zm::is_finite(state.target.z);
+    next.target     = next.look_at ? state.target : Vec3{};
+    sim->face       = next;
 }
 
 void sim_reset_face (SIM_Sim* sim)
@@ -8780,6 +8785,52 @@ void sim_reset_poses (SIM_Sim* sim)
     }
 }
 
+static b8 body_state_equal (const SIM_BodyState& a, const SIM_BodyState& b)
+{
+    return memory_equal(&a.height, &b.height, sizeof(a.height)) &&
+           memory_equal(a.bone_scales, b.bone_scales, sizeof(a.bone_scales)) &&
+           memory_equal(a.rotations, b.rotations, sizeof(a.rotations)) &&
+           memory_equal(a.confidences, b.confidences, sizeof(a.confidences)) &&
+           memory_equal(a.tracked, b.tracked, sizeof(a.tracked)) &&
+           memory_equal(a.limbs, b.limbs, sizeof(a.limbs));
+}
+
+static u64 hash_body (const SIM_BodyState& body)
+{
+    u64 h = hash((const u8*)&body.height, sizeof(body.height));
+    h     = (h ^ hash((const u8*)body.bone_scales, sizeof(body.bone_scales))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)body.rotations, sizeof(body.rotations))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)body.confidences, sizeof(body.confidences))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)body.tracked, sizeof(body.tracked))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)body.limbs, sizeof(body.limbs))) * 0x100000001B3ull;
+    return h;
+}
+
+static b8 face_state_equal (const SIM_FaceState& a, const SIM_FaceState& b)
+{
+    return memory_equal(a.weights, b.weights, sizeof(a.weights)) &&
+           memory_equal(a.visemes, b.visemes, sizeof(a.visemes)) &&
+           memory_equal(a.confidences, b.confidences, sizeof(a.confidences)) &&
+           a.blink == b.blink &&
+           a.look_at == b.look_at &&
+           memory_equal(&a.target, &b.target, sizeof(a.target)) &&
+           memory_equal(&a.gaze_yaw, &b.gaze_yaw, sizeof(a.gaze_yaw)) &&
+           memory_equal(&a.gaze_pitch, &b.gaze_pitch, sizeof(a.gaze_pitch));
+}
+
+static u64 hash_face (const SIM_FaceState& face)
+{
+    u64 h = hash((const u8*)face.weights, sizeof(face.weights));
+    h     = (h ^ hash((const u8*)face.visemes, sizeof(face.visemes))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)face.confidences, sizeof(face.confidences))) * 0x100000001B3ull;
+    h     = (h ^ (u64)face.blink) * 0x100000001B3ull;
+    h     = (h ^ (u64)face.look_at) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)&face.target, sizeof(face.target))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)&face.gaze_yaw, sizeof(face.gaze_yaw))) * 0x100000001B3ull;
+    h     = (h ^ hash((const u8*)&face.gaze_pitch, sizeof(face.gaze_pitch))) * 0x100000001B3ull;
+    return h;
+}
+
 u64 sim_state_hash (const SIM_Sim* sim)
 {
     ASSERT(sim);
@@ -8822,16 +8873,16 @@ u64 sim_state_hash (const SIM_Sim* sim)
     }
     SIM_BodyState unedited = {};
     sim_default_body(SIM_BODY_REFERENCE_HEIGHT, unedited);
-    if (!memory_equal(&sim->body, &unedited, sizeof(unedited)))
+    if (!body_state_equal(sim->body, unedited))
     {
-        h = (h ^ hash((const u8*)&sim->body, sizeof(sim->body))) * 0x100000001B3ull;
+        h = (h ^ hash_body(sim->body)) * 0x100000001B3ull;
         h = (h ^ (u64)sim->body_generation) * 0x100000001B3ull;
     }
     SIM_FaceState neutral = {};
     sim_default_face(neutral);
-    if (!memory_equal(&sim->face, &neutral, sizeof(neutral)))
+    if (!face_state_equal(sim->face, neutral))
     {
-        h = (h ^ hash((const u8*)&sim->face, sizeof(sim->face))) * 0x100000001B3ull;
+        h = (h ^ hash_face(sim->face)) * 0x100000001B3ull;
     }
     return h;
 }

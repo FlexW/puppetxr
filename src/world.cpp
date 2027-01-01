@@ -808,7 +808,12 @@ static f32 surface_area (Vec3 lo, Vec3 hi)
 static u32 bin_of (const W_BvhRef& ref, u32 axis, f32 lo, f32 span)
 {
     const f32 c = axis_of((ref.min + ref.max) * 0.5f, axis);
-    return (u32)zm::min((c - lo) / span * (f32)W_BVH_BINS, (f32)(W_BVH_BINS - 1));
+    const f32 t = (c - lo) / span * (f32)W_BVH_BINS;
+    if (!zm::is_finite(t) || t <= 0.0f)
+    {
+        return 0;
+    }
+    return (u32)zm::min(t, (f32)(W_BVH_BINS - 1));
 }
 
 // Deterministic for a given mesh
@@ -848,11 +853,14 @@ static void build_bvh (W_Bvh& bvh, const Vec3* positions, const u32* indices, u3
     bvh.nodes.add() = { .first = 0, .count = count_refs };
 
     u32 stack[W_BVH_STACK];
-    u32 stack_count     = 0;
-    stack[stack_count++] = 0;
+    u32 stack_depth[W_BVH_STACK];
+    u32 stack_count           = 0;
+    stack[stack_count]        = 0;
+    stack_depth[stack_count++] = 0;
     while (stack_count > 0)
     {
         const u32  node_index = stack[--stack_count];
+        const u32  depth      = stack_depth[stack_count];
         W_BvhNode& node       = bvh.nodes[node_index];
 
         Vec3 lo = { zm::F32_MAX, zm::F32_MAX, zm::F32_MAX };
@@ -866,7 +874,8 @@ static void build_bvh (W_Bvh& bvh, const Vec3* positions, const u32* indices, u3
         node.min = lo;
         node.max = hi;
 
-        if (node.count <= W_BVH_LEAF_SIZE || stack_count + 2 > W_BVH_STACK)
+        // Capping depth at W_BVH_STACK - 1 guarantees nearest_hit never exceeds W_BVH_STACK entries
+        if (node.count <= W_BVH_LEAF_SIZE || depth + 1 >= W_BVH_STACK || stack_count + 2 > W_BVH_STACK)
         {
             continue;
         }
@@ -955,14 +964,17 @@ static void build_bvh (W_Bvh& bvh, const Vec3* positions, const u32* indices, u3
             {
                 left += bin_of(refs[items[i]], best_axis, lo_c, span) < best_split ? 1u : 0u;
             }
-            u32 l = 0;
-            u32 r = left;
-            for (u32 i = 0; i < count; i++)
+            if (left > 0 && left < count)
             {
-                scratch[bin_of(refs[items[i]], best_axis, lo_c, span) < best_split ? l++ : r++] = items[i];
+                u32 l = 0;
+                u32 r = left;
+                for (u32 i = 0; i < count; i++)
+                {
+                    scratch[bin_of(refs[items[i]], best_axis, lo_c, span) < best_split ? l++ : r++] = items[i];
+                }
+                memory_copy(items, scratch.data, (usize)count * sizeof(u32));
+                mid = left;
             }
-            memory_copy(items, scratch.data, (usize)count * sizeof(u32));
-            mid = left;
         }
 
         const u32 first      = node.first;
@@ -971,8 +983,10 @@ static void build_bvh (W_Bvh& bvh, const Vec3* positions, const u32* indices, u3
         bvh.nodes.add() = { .first = first + mid, .count = count - mid };
         bvh.nodes[node_index].first = left_index;
         bvh.nodes[node_index].count = 0;
-        stack[stack_count++] = left_index;
-        stack[stack_count++] = left_index + 1;
+        stack[stack_count]          = left_index;
+        stack_depth[stack_count++]  = depth + 1;
+        stack[stack_count]          = left_index + 1;
+        stack_depth[stack_count++]  = depth + 1;
     }
 
     bvh.triangles.resize(count_refs);
@@ -1086,11 +1100,13 @@ static u32 nearest_hit (const W_Bvh& bvh, Vec3 origin, Vec3 direction, f32& inou
             const b8 left_first = !right || (left && tmin_left <= tmin_right);
             if (left && right)
             {
+                ASSERT(stack_count + 2 <= W_BVH_STACK);
                 stack[stack_count]        = left_first ? node.first + 1 : node.first;
                 stack_tmin[stack_count++] = left_first ? tmin_right : tmin_left;
             }
             if (left || right)
             {
+                ASSERT(stack_count + 1 <= W_BVH_STACK);
                 stack[stack_count]        = left_first ? node.first : node.first + 1;
                 stack_tmin[stack_count++] = left_first ? tmin_left : tmin_right;
             }
@@ -1260,19 +1276,22 @@ static b8 read_uri (W_Gltf& gltf, const JsonValue& value, const u8*& out_data, u
         return true;
     }
 
+    char  decoded[OS_MAX_PATH];
+    usize decoded_length = 0;
+    if (!json_as_string(value, decoded, &decoded_length, sizeof(decoded)))
+    {
+        LOG_ERROR("Model: a URI that is neither a data URI nor a relative file");
+        return false;
+    }
     char name[OS_MAX_PATH];
     u32  n = 0;
-    for (usize i = 0; i < length; i++)
+    for (usize i = 0; i < decoded_length; i++)
     {
-        char c = text[i];
-        if (c == '%' && i + 2 < length && hex_digit(text[i + 1]) >= 0 && hex_digit(text[i + 2]) >= 0)
+        char c = decoded[i];
+        if (c == '%' && i + 2 < decoded_length && hex_digit(decoded[i + 1]) >= 0 && hex_digit(decoded[i + 2]) >= 0)
         {
-            c = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+            c = (char)(hex_digit(decoded[i + 1]) * 16 + hex_digit(decoded[i + 2]));
             i += 2;
-        }
-        else if (c == '\\' && i + 1 < length && text[i + 1] == '/')
-        {
-            continue;
         }
         if (c == 0 || c == ':' || n + 1 >= sizeof(name))
         {
@@ -1287,8 +1306,26 @@ static b8 read_uri (W_Gltf& gltf, const JsonValue& value, const u8*& out_data, u
         LOG_ERROR("Model: %s names a file but has no directory to find it in", n ? name : "a URI");
         return false;
     }
+    for (const char* seg = name; *seg;)
+    {
+        const char* end = seg;
+        while (*end && *end != '/' && *end != '\\')
+        {
+            end++;
+        }
+        if (end - seg == 2 && seg[0] == '.' && seg[1] == '.')
+        {
+            LOG_ERROR("Model: URI %s leaves its directory", name);
+            return false;
+        }
+        seg = *end ? end + 1 : end;
+    }
     char path[OS_MAX_PATH];
-    cstr_format(path, sizeof(path), "%s/%s", gltf.dir, name);
+    if (cstr_format(path, sizeof(path), "%s/%s", gltf.dir, name) >= sizeof(path))
+    {
+        LOG_ERROR("Model: URI path is too long");
+        return false;
+    }
     u8*   data = nullptr;
     usize size = 0;
     if (!os_read_file(path, &data, &size))

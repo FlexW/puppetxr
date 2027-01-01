@@ -248,7 +248,14 @@ def emit_field(reg, out, field, base, count_expr, depth, indent):
         out.append(f"{inner}    trace_text(t, i ? \", \" : \"\");")
         element = f"{base}[i]"
         if field.pointers == 2:
-            emit_pointee(reg, out, field, element, depth, inner + "    ")
+            out.append(f"{inner}    if (!{element})")
+            out.append(f"{inner}    {{")
+            out.append(f"{inner}        trace_text(t, \"NULL\");")
+            out.append(f"{inner}    }}")
+            out.append(f"{inner}    else")
+            out.append(f"{inner}    {{")
+            emit_pointee(reg, out, field, element, depth, inner + "        ")
+            out.append(f"{inner}    }}")
         elif category == "struct" and reg.struct_known(t) and reg.typed(t) and t.endswith("BaseHeader"):
             out.append(f"{inner}    trace_typed(t, &{element}, {depth} + 1);")
         else:
@@ -335,6 +342,11 @@ def generate(reg):
     out.append("// A struct by its type member: next chains and arrays of base headers")
     out.append("static void trace_typed (TraceOut& t, const void* base, u32 depth)")
     out.append("{")
+    out.append("    if (!base)")
+    out.append("    {")
+    out.append("        trace_text(t, \"NULL\");")
+    out.append("        return;")
+    out.append("    }")
     out.append("    const XrBaseInStructure* header = (const XrBaseInStructure*)base;")
     out.append("    switch (header->type)")
     out.append("    {")
@@ -388,7 +400,7 @@ def generate(reg):
         wrapped.append(name)
         signature = ", ".join(declare(p) for p in params)
         arguments = ", ".join(p.name for p in params)
-        out.append(f"static PFN_{name} trace_real_{name} = nullptr;")
+        out.append(f"static OS_AtomicPtr trace_real_{name} = {{}};")
         out.append(f"static XRAPI_ATTR XrResult XRAPI_CALL trace_{name} ({signature})")
         out.append("{")
         out.append("    TraceOut t = {};")
@@ -397,7 +409,8 @@ def generate(reg):
         for i, p in enumerate(inputs):
             out.append(f"    trace_text(t, \"{', ' if i else ''}{p.name}=\");")
             emit_param(reg, out, params, p, "    ")
-        out.append(f"    const XrResult result = trace_real_{name}({arguments});")
+        out.append(f"    const PFN_{name} real = (PFN_{name})(uintptr_t)os_atomic_load_ptr(&trace_real_{name});")
+        out.append(f"    const XrResult result = real({arguments});")
         out.append("    trace_text(t, \") -> \");")
         out.append("    trace_enum_XrResult(t, (i32)result);")
         outputs = [p for p in params if not is_input(p)]
@@ -419,7 +432,7 @@ def generate(reg):
     for name in wrapped:
         out.append(f"    if (cstr_equal(name, \"{name}\"))")
         out.append("    {")
-        out.append(f"        trace_real_{name} = (PFN_{name})real;")
+        out.append(f"        os_atomic_store_ptr(&trace_real_{name}, (void*)(uintptr_t)real);")
         out.append(f"        return (PFN_xrVoidFunction)trace_{name};")
         out.append("    }")
     out.append("    return nullptr;")
@@ -449,10 +462,10 @@ def emit_param(reg, out, params, p, indent, output=False):
             if part in names:
                 q = names[part]
                 if output and q.pointers == 1:
-                    capacity = [x for x in params if x.name.endswith("CapacityInput") and x.name[:-13] == q.name[:-11]]
-                    count = f"({capacity[0].name} < *{q.name} ? {capacity[0].name} : *{q.name})" if capacity else f"*{q.name}"
+                    capacity = [x for x in params if q.name.endswith("CountOutput") and x.name.endswith("CapacityInput") and x.name[:-13] == q.name[:-11]]
+                    count = f"({q.name} ? ({capacity[0].name} < *{q.name} ? {capacity[0].name} : *{q.name}) : 0)" if capacity else f"({q.name} ? *{q.name} : 0)"
                 else:
-                    count = q.name if q.pointers == 0 else f"*{q.name}"
+                    count = q.name if q.pointers == 0 else f"({q.name} ? *{q.name} : 0)"
                 break
     if output and p.len and count and p.type == "char":
         out.append(f"{indent}trace_string_n(t, {p.name}, (usize)({count}));")

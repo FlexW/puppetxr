@@ -4726,6 +4726,84 @@ TEST(SimBody, bone_scale_changes_only_that_bone)
     EXPECT_EQ(sim_body_generation(sim), settled) << "a pose is no shape change";
 }
 
+TEST(SimBody, invalid_replayed_body_does_not_bump_generation_and_snapshot_resets_it)
+{
+    SIM_Sim* sim = make_sim();
+    defer { sim_destroy(sim); };
+    const u32 before = sim_body_generation(sim);
+
+    SIM_FrameState bad = {};
+    sim_capture_state(sim, bad);
+    bad.body.height                                       = 999.0f;
+    bad.body.bone_scales[(u32)SIM_BodyJoint::Head]        = 2.0f; // non-scalable
+    bad.body.bone_scales[(u32)SIM_BodyJoint::LeftArmUpper] = 999.0f;
+    sim_replay_frame(sim, bad);
+    EXPECT_EQ(sim_body_generation(sim), before) << "rejected body values must not bump generation";
+
+    // A live recording starting from a configured height has body_generation == 0; restoring its
+    // snapshot onto a default simulator must keep generation 0 and match hashes
+    SIM_Config configured = {};
+    sim_default_config(configured);
+    configured.body.height = 1.9f;
+    SIM_Sim* live          = sim_create(configured);
+    defer { sim_destroy(live); };
+    ASSERT_EQ(sim_body_generation(live), 0u);
+    SIM_Snapshot initial = {};
+    sim_capture_snapshot(live, initial);
+    sim_begin_frame(live, 1000000000ull);
+    sim_commit_frame(live);
+    SIM_FrameState frame0 = {};
+    sim_capture_state(live, frame0);
+    const u64 live_hash = sim_state_hash(live);
+
+    SIM_Sim* replay = make_sim();
+    defer { sim_destroy(replay); };
+    sim_restore_snapshot(replay, initial);
+    EXPECT_EQ(sim_body_generation(replay), 0u);
+    sim_replay_frame(replay, frame0);
+    sim_commit_frame(replay);
+    EXPECT_EQ(sim_state_hash(replay), live_hash);
+}
+
+TEST(Sim, face_state_hash_ignores_padding_bytes)
+{
+    SIM_Sim* a = make_sim();
+    SIM_Sim* b = make_sim();
+    defer {
+        sim_destroy(a);
+        sim_destroy(b);
+    };
+    SIM_FaceState fa;
+    SIM_FaceState fb;
+    memset(&fa, 0xAA, sizeof(fa));
+    memset(&fb, 0x55, sizeof(fb));
+    sim_default_face(fa);
+    sim_default_face(fb);
+    // Dirty padding bytes explicitly after sim_default_face zeroed them, then write identical fields
+    memset(&fa, 0xAA, sizeof(fa));
+    memset(&fb, 0x55, sizeof(fb));
+    for (u32 i = 0; i < SIM_FACE_EXPRESSION_COUNT; i++)
+    {
+        fa.weights[i] = fb.weights[i] = (i == 0) ? 0.5f : 0.0f;
+    }
+    for (u32 i = 0; i < SIM_FACE_VISEME_COUNT; i++)
+    {
+        fa.visemes[i] = fb.visemes[i] = 0.0f;
+    }
+    fa.confidences[0] = fb.confidences[0] = 1.0f;
+    fa.confidences[1] = fb.confidences[1] = 1.0f;
+    fa.blink          = fb.blink          = true;
+    fa.look_at        = fb.look_at        = false;
+    fa.target         = fb.target         = {};
+    fa.gaze_yaw       = fb.gaze_yaw       = 5.0f;
+    fa.gaze_pitch     = fb.gaze_pitch     = -2.0f;
+
+    // Also test direct padding difference on sim->face itself by going through sim_set_face
+    sim_set_face(a, fa);
+    sim_set_face(b, fb);
+    EXPECT_EQ(sim_state_hash(a), sim_state_hash(b));
+}
+
 TEST(SimBody, bones_keep_their_lengths_in_every_pose)
 {
     SIM_Sim* sim = make_sim();

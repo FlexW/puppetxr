@@ -91,15 +91,23 @@ static f64 f64_trunc (f64 x)
     return (f64)(i64)x;
 }
 
-static f64 f64_floor (f64 x)
-{
-    const f64 t = f64_trunc(x);
-    return t > x ? t - 1.0 : t;
-}
-
 static f64 f64_round (f64 x)
 {
-    return x < 0.0 ? -f64_floor(-x + 0.5) : f64_floor(x + 0.5);
+    if (!f64_is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0)
+    {
+        return x;
+    }
+    const f64 t    = f64_trunc(x);
+    const f64 frac = x - t;
+    if (frac >= 0.5)
+    {
+        return t + 1.0;
+    }
+    if (frac <= -0.5)
+    {
+        return t - 1.0;
+    }
+    return t;
 }
 
 static f64 f64_ldexp (f64 x, i32 k)
@@ -143,14 +151,89 @@ static f64 poly_cos (f64 r)
     return 1.0 - r2 * 0.5 + r2 * r2 * p;
 }
 
+// 224 bits of 2/pi after the binary point for exact Payne-Hanek reduction of large f32 inputs
+static const u32 TWO_OVER_PI[7] = {
+    0xA2F9836Eu, 0x4E441529u, 0xFC2757D1u, 0xF534DDC0u, 0xDB629599u, 0x3C439041u, 0xFE5163ABu,
+};
+
 static void reduce_pi_2 (f64 x, i32& out_quadrant, f64& out_r)
 {
-    const f64 k = f64_round(x * D_2_PI);
-    f64       r = x - k * D_PIO2_1;
-    r           = r - k * D_PIO2_2;
-    r           = r - k * D_PIO2_3;
+    const f64 ax = x < 0.0 ? -x : x;
+    if (ax < 1048576.0)
+    {
+        const f64 k = f64_round(x * D_2_PI);
+        f64       r = x - k * D_PIO2_1;
+        r           = r - k * D_PIO2_2;
+        r           = r - k * D_PIO2_3;
 
-    out_quadrant = (i32)((i64)k & 3);
+        out_quadrant = (i32)((i64)k & 3);
+        out_r        = r;
+        return;
+    }
+
+    // Payne-Hanek reduction for large finite f32 values promoted to f64: avoids signed integer
+    // overflow UB and keeps cross-arch accuracy up to FLT_MAX
+    const u64 bits   = f64_bits(ax);
+    const i32 exp    = (i32)((bits >> 52) & 0x7FF) - 1023;
+    const u32 m      = (u32)(((bits & 0x000FFFFFFFFFFFFFull) | 0x0010000000000000ull) >> 29);
+    u64       q_int  = 0;
+    u64       q_frac = 0;
+    for (u32 i = 0; i < 7; i++)
+    {
+        const u64 prod = (u64)m * (u64)TWO_OVER_PI[i];
+        const i32 p    = (exp - 23) - 32 * (i32)(i + 1);
+        if (p >= 2 || p <= -128)
+        {
+            continue;
+        }
+        if (p >= -64)
+        {
+            const u32 sh = (u32)(p + 64);
+            if (sh < 64)
+            {
+                const u64 prev = q_frac;
+                q_frac        += prod << sh;
+                if (q_frac < prev)
+                {
+                    q_int++;
+                }
+                if (sh > 0)
+                {
+                    q_int += prod >> (64u - sh);
+                }
+            }
+            else
+            {
+                q_int += prod << (sh - 64u);
+            }
+        }
+        else
+        {
+            const u64 prev = q_frac;
+            q_frac        += prod >> (u32)(-64 - p);
+            if (q_frac < prev)
+            {
+                q_int++;
+            }
+        }
+    }
+    f64 frac = 0.0;
+    if (q_frac >= 0x8000000000000000ull)
+    {
+        q_int++;
+        frac = -(f64)(0ull - q_frac) * 0x1p-64;
+    }
+    else
+    {
+        frac = (f64)q_frac * 0x1p-64;
+    }
+    f64 r = frac * D_PI_2;
+    if (x < 0.0)
+    {
+        r     = -r;
+        q_int = 0ull - q_int;
+    }
+    out_quadrant = (i32)(q_int & 3u);
     out_r        = r;
 }
 
@@ -227,6 +310,10 @@ static f64 atan_f64 (f64 x)
 
 static f64 atan2_f64 (f64 y, f64 x)
 {
+    if (x != x || y != y)
+    {
+        return f64_from_bits(0x7FF8000000000000ull);
+    }
     const b8 y_negative = (f64_bits(y) >> 63) != 0;
     const b8 x_negative = (f64_bits(x) >> 63) != 0;
 
@@ -244,7 +331,7 @@ static f64 atan2_f64 (f64 y, f64 x)
     }
     if (!f64_is_finite(x) || !f64_is_finite(y))
     {
-        return x - x + y - y; // NOLINT(misc-redundant-expression): NaN for infinite or NaN input, as libm
+        return f64_from_bits(0x7FF8000000000000ull);
     }
 
     const f64 a = atan_f64(y / x);
@@ -259,7 +346,7 @@ static f64 exp_f64 (f64 x)
 {
     if (!f64_is_finite(x))
     {
-        return x < 0.0 ? 0.0 : x;
+        return x != x ? f64_from_bits(0x7FF8000000000000ull) : (x < 0.0 ? 0.0 : x);
     }
     if (x > 709.0)
     {
@@ -296,7 +383,7 @@ static f64 log_f64 (f64 x)
 {
     if (x < 0.0 || !f64_is_finite(x))
     {
-        return x < 0.0 ? f64_from_bits(0x7FF8000000000000ull) : x;
+        return (x < 0.0 || x != x) ? f64_from_bits(0x7FF8000000000000ull) : x;
     }
     if (x == 0.0)
     {
@@ -369,6 +456,10 @@ static Quat quat_from_axes (Vec3 x_axis, Vec3 y_axis, Vec3 z_axis)
 
 f32 sqrt (f32 x)
 {
+    if (x < 0.0f || x != x)
+    {
+        return f32_from_bits(0x7FC00000u);
+    }
     return sqrt_f32(x);
 }
 
@@ -376,7 +467,7 @@ f32 sin (f32 x)
 {
     if (!is_finite(x))
     {
-        return x - x; // NOLINT(misc-redundant-expression): NaN for infinite or NaN input, as libm
+        return f32_from_bits(0x7FC00000u);
     }
     f64 s = 0.0;
     f64 c = 0.0;
@@ -388,7 +479,7 @@ f32 cos (f32 x)
 {
     if (!is_finite(x))
     {
-        return x - x; // NOLINT(misc-redundant-expression): NaN for infinite or NaN input, as libm
+        return f32_from_bits(0x7FC00000u);
     }
     f64 s = 0.0;
     f64 c = 0.0;
@@ -400,7 +491,7 @@ f32 tan (f32 x)
 {
     if (!is_finite(x))
     {
-        return x - x; // NOLINT(misc-redundant-expression): NaN for infinite or NaN input, as libm
+        return f32_from_bits(0x7FC00000u);
     }
     f64 s = 0.0;
     f64 c = 0.0;
@@ -432,7 +523,7 @@ f32 atan (f32 x)
 {
     if (!is_finite(x))
     {
-        return x != x ? x : (x < 0.0f ? -(f32)D_PI_2 : (f32)D_PI_2);
+        return x != x ? f32_from_bits(0x7FC00000u) : (x < 0.0f ? -(f32)D_PI_2 : (f32)D_PI_2);
     }
     return (f32)atan_f64((f64)x);
 }
@@ -497,7 +588,21 @@ f32 ceil (f32 x)
 
 f32 round (f32 x)
 {
-    return x < 0.0f ? -floor(-x + 0.5f) : floor(x + 0.5f);
+    if (!is_finite(x) || x >= 8388608.0f || x <= -8388608.0f)
+    {
+        return x != x ? f32_from_bits(0x7FC00000u) : x;
+    }
+    const f32 t    = trunc(x);
+    const f32 frac = x - t;
+    if (frac >= 0.5f)
+    {
+        return t + 1.0f;
+    }
+    if (frac <= -0.5f)
+    {
+        return t - 1.0f;
+    }
+    return t;
 }
 
 f32 trunc (f32 x)

@@ -288,7 +288,12 @@ static b8 trace_preview (TraceOut& t, const void* base, u32 depth)
 #include "oxr_trace_gen.h"
 
 // Wrappers of the previews: their real functions, set when first handed out
-static PFN_xrVoidFunction trace_real_preview[20] = {};
+static OS_AtomicPtr trace_real_preview[20] = {};
+
+static PFN_xrVoidFunction trace_preview_fn (u32 slot)
+{
+    return (PFN_xrVoidFunction)(uintptr_t)os_atomic_load_ptr(&trace_real_preview[slot]);
+}
 
 static void trace_object (TraceOut& t, const void* base)
 {
@@ -308,7 +313,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrCreateDynamicObjectTrackerMETA (Xr
     trace_handle(t, (u64)(uintptr_t)session);
     trace_text(t, ", createInfo=");
     trace_object(t, info);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(XrSession, const OXR_DynamicObjectTrackerCreateInfoMETA*, u64*))trace_real_preview[0])(session, info, out_tracker);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(XrSession, const OXR_DynamicObjectTrackerCreateInfoMETA*, u64*))trace_preview_fn(0))(session, info, out_tracker);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     if (XR_SUCCEEDED(result) && out_tracker)
@@ -326,7 +331,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrDestroyDynamicObjectTrackerMETA (u
     TraceOut t = {};
     trace_text(t, "trace: xrDestroyDynamicObjectTrackerMETA(dynamicObjectTracker=");
     trace_handle(t, tracker);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_real_preview[1])(tracker);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_preview_fn(1))(tracker);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     trace_end(t);
@@ -340,7 +345,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrSetDynamicObjectTrackedClassesMETA
     trace_handle(t, tracker);
     trace_text(t, ", setInfo=");
     trace_object(t, info);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(u64, const OXR_DynamicObjectTrackedClassesSetInfoMETA*))trace_real_preview[2])(tracker, info);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(u64, const OXR_DynamicObjectTrackedClassesSetInfoMETA*))trace_preview_fn(2))(tracker, info);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     trace_end(t);
@@ -352,7 +357,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrGetSpaceDynamicObjectDataMETA (XrS
     TraceOut t = {};
     trace_text(t, "trace: xrGetSpaceDynamicObjectDataMETA(space=");
     trace_handle(t, (u64)(uintptr_t)space);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(XrSpace, OXR_DynamicObjectDataMETA*))trace_real_preview[3])(space, data);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(XrSpace, OXR_DynamicObjectDataMETA*))trace_preview_fn(3))(space, data);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     if (XR_SUCCEEDED(result))
@@ -372,7 +377,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrCreateEventChannelEXTX1 (XrInstanc
     trace_handle(t, (u64)(uintptr_t)instance);
     trace_text(t, ", createInfo=");
     trace_object(t, info);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, const OXR_EventChannelCreateInfoEXTX1*, u64*))trace_real_preview[4])(instance, info, out_channel);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, const OXR_EventChannelCreateInfoEXTX1*, u64*))trace_preview_fn(4))(instance, info, out_channel);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     if (XR_SUCCEEDED(result) && out_channel)
@@ -390,7 +395,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrDestroyEventChannelEXTX1 (u64 chan
     TraceOut t = {};
     trace_text(t, "trace: xrDestroyEventChannelEXTX1(channel=");
     trace_handle(t, channel);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_real_preview[5])(channel);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_preview_fn(5))(channel);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     trace_end(t);
@@ -402,7 +407,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrPollEventChannelEXTX1 (u64 channel
     TraceOut t = {};
     trace_text(t, "trace: xrPollEventChannelEXTX1(channel=");
     trace_handle(t, channel);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(u64, XrEventDataBuffer*))trace_real_preview[6])(channel, event);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(u64, XrEventDataBuffer*))trace_preview_fn(6))(channel, event);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     if (result == XR_SUCCESS)
@@ -422,7 +427,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrSelectEventChannelEXTX1 (XrInstanc
     trace_handle(t, (u64)(uintptr_t)instance);
     trace_text(t, ", info=");
     trace_object(t, info);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, OXR_SelectEventChannelInfoEXTX1*, uint32_t*))trace_real_preview[7])(instance, info, channel_with_event);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, OXR_SelectEventChannelInfoEXTX1*, uint32_t*))trace_preview_fn(7))(instance, info, channel_with_event);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     if (result == XR_SUCCESS && channel_with_event)
@@ -442,7 +447,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrSetDefaultEventChannelEXTX1 (XrIns
     trace_handle(t, (u64)(uintptr_t)instance);
     trace_text(t, ", channel=");
     trace_handle(t, channel);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, u64))trace_real_preview[8])(instance, channel);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(XrInstance, u64))trace_preview_fn(8))(instance, channel);
     trace_text(t, ") -> ");
     trace_enum_XrResult(t, (i32)result);
     trace_end(t);
@@ -475,7 +480,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrEnumeratePassthroughCameraSourcePr
     trace_camera_call(t, "xrEnumeratePassthroughCameraSourcePropertiesMETAX1", (u64)(uintptr_t)session, true, false, 0);
     trace_text(t, ", capacity=");
     trace_integer(t, capacity, true);
-    const XrResult result = ((PFN_xrEnumeratePassthroughCameraSourcePropertiesMETAX1)trace_real_preview[9])(session, capacity, count, properties);
+    const XrResult result = ((PFN_xrEnumeratePassthroughCameraSourcePropertiesMETAX1)trace_preview_fn(9))(session, capacity, count, properties);
     trace_result(t, result);
     if (XR_SUCCEEDED(result) && count)
     {
@@ -501,7 +506,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrEnumeratePassthroughCameraSupporte
     trace_camera_call(t, "xrEnumeratePassthroughCameraSupportedResolutionsMETAX1", (u64)(uintptr_t)session, true, true, camera_id);
     trace_text(t, ", capacity=");
     trace_integer(t, capacity, true);
-    const XrResult result = ((PFN_xrEnumeratePassthroughCameraSupportedResolutionsMETAX1)trace_real_preview[10])(session, camera_id, capacity, count, resolutions);
+    const XrResult result = ((PFN_xrEnumeratePassthroughCameraSupportedResolutionsMETAX1)trace_preview_fn(10))(session, camera_id, capacity, count, resolutions);
     trace_result(t, result);
     if (XR_SUCCEEDED(result) && count)
     {
@@ -525,7 +530,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrGetPassthroughCameraIntrinsicsMETA
 {
     TraceOut t = {};
     trace_camera_call(t, "xrGetPassthroughCameraIntrinsicsMETAX1", (u64)(uintptr_t)session, true, true, camera_id);
-    const XrResult result = ((PFN_xrGetPassthroughCameraIntrinsicsMETAX1)trace_real_preview[11])(session, camera_id, intrinsics);
+    const XrResult result = ((PFN_xrGetPassthroughCameraIntrinsicsMETAX1)trace_preview_fn(11))(session, camera_id, intrinsics);
     trace_result(t, result);
     if (XR_SUCCEEDED(result))
     {
@@ -541,7 +546,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrGetPassthroughCameraExtrinsicsMETA
 {
     TraceOut t = {};
     trace_camera_call(t, "xrGetPassthroughCameraExtrinsicsMETAX1", (u64)(uintptr_t)session, true, true, camera_id);
-    const XrResult result = ((PFN_xrGetPassthroughCameraExtrinsicsMETAX1)trace_real_preview[12])(session, camera_id, extrinsics);
+    const XrResult result = ((PFN_xrGetPassthroughCameraExtrinsicsMETAX1)trace_preview_fn(12))(session, camera_id, extrinsics);
     trace_result(t, result);
     if (XR_SUCCEEDED(result))
     {
@@ -559,7 +564,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrCreatePassthroughCameraProviderMET
     trace_camera_call(t, "xrCreatePassthroughCameraProviderMETAX1", (u64)(uintptr_t)session, true, false, 0);
     trace_text(t, ", createInfo=");
     trace_object(t, info);
-    const XrResult result = ((PFN_xrCreatePassthroughCameraProviderMETAX1)trace_real_preview[13])(session, info, out_provider);
+    const XrResult result = ((PFN_xrCreatePassthroughCameraProviderMETAX1)trace_preview_fn(13))(session, info, out_provider);
     trace_result(t, result);
     if (XR_SUCCEEDED(result) && out_provider)
     {
@@ -575,7 +580,7 @@ static XrResult trace_provider_call (const char* name, u32 slot, u64 provider)
 {
     TraceOut t = {};
     trace_camera_call(t, name, provider, false, false, 0);
-    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_real_preview[slot])(provider);
+    const XrResult result = ((XrResult (XRAPI_PTR*)(u64))trace_preview_fn(slot))(provider);
     trace_result(t, result);
     trace_end(t);
     return result;
@@ -600,7 +605,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrAcquirePassthroughCameraImageMETAX
 {
     TraceOut t = {};
     trace_camera_call(t, "xrAcquirePassthroughCameraImageMETAX1", provider, false, false, 0);
-    const XrResult result = ((PFN_xrAcquirePassthroughCameraImageMETAX1)trace_real_preview[17])(provider, out_image);
+    const XrResult result = ((PFN_xrAcquirePassthroughCameraImageMETAX1)trace_preview_fn(17))(provider, out_image);
     trace_result(t, result);
     if (XR_SUCCEEDED(result) && out_image)
     {
@@ -618,7 +623,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrGetPassthroughCameraImageDataMETAX
     trace_camera_call(t, "xrGetPassthroughCameraImageDataMETAX1", provider, false, false, 0);
     trace_text(t, ", image=");
     trace_integer(t, (i64)image, true);
-    const XrResult result = ((PFN_xrGetPassthroughCameraImageDataMETAX1)trace_real_preview[18])(provider, image, data);
+    const XrResult result = ((PFN_xrGetPassthroughCameraImageDataMETAX1)trace_preview_fn(18))(provider, image, data);
     trace_result(t, result);
     if (XR_SUCCEEDED(result))
     {
@@ -636,7 +641,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL trace_xrReleasePassthroughCameraImageMETAX
     trace_camera_call(t, "xrReleasePassthroughCameraImageMETAX1", provider, false, false, 0);
     trace_text(t, ", image=");
     trace_integer(t, (i64)image, true);
-    const XrResult result = ((PFN_xrReleasePassthroughCameraImageMETAX1)trace_real_preview[19])(provider, image);
+    const XrResult result = ((PFN_xrReleasePassthroughCameraImageMETAX1)trace_preview_fn(19))(provider, image);
     trace_result(t, result);
     trace_end(t);
     return result;
@@ -737,8 +742,8 @@ PFN_xrVoidFunction oxr_trace_wrap (const char* name, PFN_xrVoidFunction real)
     {
         if (cstr_equal(name, trace_previews[i].name))
         {
-            trace_real_preview[i] = real;
-            wrapper               = trace_previews[i].wrapper;
+            os_atomic_store_ptr(&trace_real_preview[i], (void*)(uintptr_t)real);
+            wrapper = trace_previews[i].wrapper;
         }
     }
     if (!wrapper)
