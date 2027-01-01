@@ -7,6 +7,8 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- Tracked keyboards (`XR_META_dynamic_object_tracker`) are found by `xrQuerySpacesFB` only, no longer by `xrDiscoverSpacesMETA`, as on Horizon OS. An app that discovers them works here and not on a headset; it now finds none here either.
+
 ## 0.3.0 - 2026-12-22
 
 - A logo: in the README, and as the mirror window's icon on Windows and X11.

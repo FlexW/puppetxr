@@ -2521,8 +2521,9 @@ static void run_query (OXR_Instance* instance, OXR_SessionHandle session, u64 re
                 query->anchors.add(anchor);
             }
         }
+        // Horizon OS discovers only stored and room entities; tracked objects come from queries
         const SIM_Prop* props       = nullptr;
-        const u32       props_count = instance->ext.META_dynamic_object_keyboard && session_tracks_keyboards(session) ? sim_props(rt->sim, props) : 0;
+        const u32       props_count = !discovery && instance->ext.META_dynamic_object_keyboard && session_tracks_keyboards(session) ? sim_props(rt->sim, props) : 0;
         for (u32 i = 0; i < props_count; i++)
         {
             const b8 room = query->entities.length + query->anchors.length + query->props.length < max_results;
