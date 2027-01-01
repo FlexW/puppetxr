@@ -8536,6 +8536,22 @@ TEST_F(OxrSceneTest, a_component_filter_needs_a_storage_location_as_on_a_quest)
     EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_SUCCESS) << "no filter at all stays a query of everything";
 }
 
+// Regression: Horizon OS reads maxResultCount as a signed int and refuses a negative one, so a
+// query for UINT32_MAX results, accepted here, failed on a headset
+TEST_F(OxrSceneTest, max_result_count_above_int32_max_fails_as_on_a_quest)
+{
+    start();
+    XrSpaceQueryInfoFB info       = { .type = XR_TYPE_SPACE_QUERY_INFO_FB, .queryAction = XR_SPACE_QUERY_ACTION_LOAD_FB, .maxResultCount = 0xffffffffu };
+    XrAsyncRequestIdFB request_id = 0;
+    EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_ERROR_VALIDATION_FAILURE);
+    info.maxResultCount = 0x80000000u;
+    EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_ERROR_VALIDATION_FAILURE);
+    info.maxResultCount = 0x7fffffffu;
+    EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_SUCCESS);
+    info.maxResultCount = 1024;
+    EXPECT_EQ(scene.xrQuerySpacesFB(session, (const XrSpaceQueryInfoBaseHeaderFB*)&info, &request_id), XR_SUCCESS) << "the Core SDK's limit";
+}
+
 TEST_F(OxrSceneTest, space_queries)
 {
     start();
