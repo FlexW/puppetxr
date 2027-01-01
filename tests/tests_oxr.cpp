@@ -20499,6 +20499,41 @@ TEST_F(OxrDynamicObjectTest, discovery_leaves_out_tracked_keyboards)
     }
 }
 
+// A tracked keyboard prop advertises Bounded2D; xrGetSpaceBoundary2DFB must return its 2D rect
+// instead of indexing runtime()->world (which is NULL when room is none)
+TEST_F(OxrDynamicObjectTest, tracked_keyboard_supports_boundary_2d)
+{
+    os_set_env("PUPPETXR_ROOM", "none");
+    defer { os_unset_env("PUPPETXR_ROOM"); };
+    start();
+    load();
+    track_keyboards();
+    const u32 id = sim_add_prop(oxr_get_sim(), { .kind = SIM_PropKind::Keyboard, .pose = zm::POSE_IDENTITY });
+    ASSERT_NE(id, 0u);
+    XrSpaceQueryResultFB queried[4] = {};
+    ASSERT_EQ(query_dynamic(queried, 4), 1u);
+    const XrSpace space = queried[0].space;
+
+    const XrSpaceComponentStatusSetInfoFB enable = { .type = XR_TYPE_SPACE_COMPONENT_STATUS_SET_INFO_FB, .componentType = XR_SPACE_COMPONENT_TYPE_BOUNDED_2D_FB, .enabled = XR_TRUE };
+    XrAsyncRequestIdFB                    req    = 0;
+    scene.xrSetSpaceComponentStatusFB(space, &enable, &req);
+
+    XrBoundary2DFB boundary = { .type = XR_TYPE_BOUNDARY_2D_FB };
+    ASSERT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_SUCCESS);
+    ASSERT_EQ(boundary.vertexCountOutput, 4u);
+    XrVector2f vertices[4]       = {};
+    boundary.vertexCapacityInput = 4;
+    boundary.vertices            = vertices;
+    ASSERT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_SUCCESS);
+    EXPECT_NEAR(vertices[0].x, -0.15f, 1e-5f);
+    EXPECT_NEAR(vertices[0].y, -0.056f, 1e-5f);
+    EXPECT_NEAR(vertices[2].x, 0.15f, 1e-5f);
+    EXPECT_NEAR(vertices[2].y, 0.056f, 1e-5f);
+
+    ASSERT_TRUE(sim_remove_prop(oxr_get_sim(), id));
+    EXPECT_EQ(scene.xrGetSpaceBoundary2DFB(session, space, &boundary), XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB);
+}
+
 //
 // XR_FB_keyboard_tracking: the first keyboard prop as the system's tracked keyboard
 //

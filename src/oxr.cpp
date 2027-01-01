@@ -9904,6 +9904,26 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrGetSpaceBoundary2DFB (XrSession sess
     {
         return XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB;
     }
+    if (target->kind == OXR_SpaceKind::Prop)
+    {
+        const SIM_Prop* prop = find_prop(runtime()->sim, target->prop);
+        if (!prop)
+        {
+            return XR_ERROR_SPACE_COMPONENT_NOT_ENABLED_FB;
+        }
+        const Vec3     extent  = tracked_prop_extent(*prop);
+        const Vec2     half    = { 0.5f * extent.x, 0.5f * extent.y };
+        const Vec2     rect[4] = { { -half.x, -half.y }, { half.x, -half.y }, { half.x, half.y }, { -half.x, half.y } };
+        const XrResult result  = oxr_two_call(boundary->vertexCapacityInput, &boundary->vertexCountOutput, boundary->vertices, 4);
+        if (result == XR_SUCCESS && boundary->vertexCapacityInput > 0)
+        {
+            for (u32 i = 0; i < 4; i++)
+            {
+                boundary->vertices[i] = { rect[i].x, rect[i].y };
+            }
+        }
+        return result;
+    }
     const W_World*  world  = runtime()->world;
     const W_Entity& entity = w_entity(world, target->entity);
     const Vec2      rect[4] = { entity.plane_min, { entity.plane_max.x, entity.plane_min.y }, entity.plane_max, { entity.plane_min.x, entity.plane_max.y } };
