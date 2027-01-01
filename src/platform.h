@@ -321,7 +321,7 @@ typedef void (*OS_RawEventHook)(const OS_RawEvent& event, void* user);
 
 b8            os_initialize         (b8 headless);
 void          os_shutdown           ();
-void          os_release            (); // frees the log mutex and closes the log file, for unloading; logging recreates them
+void          os_release            (); // frees the event queue, log mutex and log file, for unloading; logging and os_initialize recreate them
 b8            os_is_headless        ();
 
 void*         os_memory_alloc       (usize size);

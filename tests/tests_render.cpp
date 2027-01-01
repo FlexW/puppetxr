@@ -1430,6 +1430,98 @@ TEST_P(RenderDepthTest, no_color_write_draws_only_depth)
     r_destroy_image(device, albedo);
 }
 
+// Regression: on Metal, metal_cmd_bind_pipeline left draw.textures_count from the previous
+// textured pipeline, so binding a 0-texture pipeline (like projected passthrough's mask_pipeline
+// on the second eye) hit draw.textures_count != pipeline->textures_count and dropped the draw
+TEST_P(RenderDepthTest, untextured_pipeline_draws_after_textured_pipeline_in_same_pass)
+{
+    const u8            albedo_pixels[8] = { 255, 0, 0, 255, 0, 0, 255, 255 };
+    u8                  lut_pixels[256 * 4] = {};
+    const R_ImageHandle albedo = upload_rgba(2, 1, albedo_pixels);
+    const R_ImageHandle lut    = upload_rgba(256, 1, lut_pixels);
+    const R_ImageHandle target = make_target(16, 8, 1);
+    const R_ImageHandle depth  = r_create_image(device, { .width = 16, .height = 8, .format = R_Format::D32_SFLOAT, .usage_flags = (u32)R_ImageUsageFlags::DepthStencilAttachment, .initial_layout = R_ImageLayout::DepthStencilAttachment });
+    const R_RenderPassHandle pass = r_create_render_pass(device, {
+        .color_format = R_Format::R8G8B8A8_UNORM, .load_op = R_LoadOp::Clear, .initial_layout = R_ImageLayout::ColorAttachment, .final_layout = R_ImageLayout::ColorAttachment,
+        .depth_format = R_Format::D32_SFLOAT, .depth_load_op = R_LoadOp::Clear, .depth_initial_layout = R_ImageLayout::DepthStencilAttachment, .depth_final_layout = R_ImageLayout::DepthStencilAttachment,
+    });
+    const R_FramebufferHandle fb = r_create_framebuffer(device, { .render_pass = pass, .image = target, .depth_image = depth });
+
+    const R_PipelineHandle textured = r_create_pipeline(device, {
+        .vertex = &passthrough_vert_shader, .fragment = &passthrough_frag_shader,
+        .render_pass = pass, .textures_count = 2, .push_constants_size = sizeof(COMP_PassthroughPush), .depth_test = true, .depth_compare = R_CompareOp::LessOrEqual, .depth_write = true,
+        .vertex_stride = sizeof(MeshVertex), .vertex_attributes = { { 0, R_Format::R32G32B32_SFLOAT, 0 }, { 1, R_Format::R32G32_SFLOAT, 12 } }, .vertex_attributes_count = 2,
+    });
+    const R_PipelineHandle mask = r_create_pipeline(device, {
+        .vertex = &environment_depth_vert_shader, .fragment = &environment_depth_frag_shader,
+        .render_pass = pass, .textures_count = 0, .push_constants_size = sizeof(COMP_DepthPush), .depth_test = true, .depth_compare = R_CompareOp::Always, .depth_write = true, .no_color_write = true,
+        .vertex_stride = sizeof(Vec3), .vertex_attributes = { { 0, R_Format::R32G32B32_SFLOAT, 0 } }, .vertex_attributes_count = 1,
+    });
+    ASSERT_TRUE(r_is_valid(device, textured) && r_is_valid(device, mask));
+
+    const R_BufferHandle vertices = r_create_buffer(device, { .size = sizeof(MeshVertex) * 12, .usage_flags = (u32)R_BufferUsageFlags::Vertex, .host_visible = true });
+    depth_quads((MeshVertex*)r_get_buffer_mapped_data(device, vertices), true);
+    r_flush_buffer(device, vertices, 0, sizeof(MeshVertex) * 12);
+
+    // Mask quad covering the left half at z = 1.0 (opens depth from 0.0 to 1.0)
+    const Vec3 mask_quad[6] = {
+        { -1.0f, -1.0f, 1.0f }, { 0.0f, -1.0f, 1.0f }, { -1.0f, 1.0f, 1.0f },
+        { -1.0f,  1.0f, 1.0f }, { 0.0f, -1.0f, 1.0f }, {  0.0f, 1.0f, 1.0f },
+    };
+    const R_BufferHandle mask_vertices = r_create_buffer(device, { .size = sizeof(mask_quad), .usage_flags = (u32)R_BufferUsageFlags::Vertex, .host_visible = true });
+    memory_copy(r_get_buffer_mapped_data(device, mask_vertices), mask_quad, sizeof(mask_quad));
+    r_flush_buffer(device, mask_vertices, 0, sizeof(mask_quad));
+
+    const R_ImageHandle        textures[2] = { albedo, lut };
+    const COMP_PassthroughPush push        = identity_push();
+    COMP_DepthPush             mask_push   = {};
+    memory_copy(mask_push.clip_from_room, &zm::MAT4_IDENTITY.m[0][0], sizeof(mask_push.clip_from_room));
+
+    const R_CmdBufferHandle cmd = r_begin_immediate(device);
+    r_cmd_begin_render_pass(device, cmd, pass, fb, { 0, 0, 0, 1 });
+    r_cmd_set_viewport(device, cmd, { 0, 0, 16, 8 });
+    r_cmd_set_scissor(device, cmd, { 0, 0, 16, 8 });
+
+    // First draw binds a 2-texture pipeline (like eye 0 of projected passthrough)
+    r_cmd_bind_vertex_buffer(device, cmd, vertices, 0);
+    r_cmd_bind_pipeline(device, cmd, textured);
+    r_cmd_bind_textures(device, cmd, textured, textures, 2, R_Filter::Nearest);
+    r_cmd_push_constants(device, cmd, textured, &push, sizeof(push));
+    r_cmd_draw(device, cmd, 6, 6);
+
+    // Block depth across the whole target, then open the left half with the 0-texture mask pipeline
+    r_cmd_clear_depth(device, cmd, { 0, 0, 16, 8 }, 0.0f);
+    r_cmd_bind_pipeline(device, cmd, mask);
+    r_cmd_bind_vertex_buffer(device, cmd, mask_vertices, 0);
+    r_cmd_push_constants(device, cmd, mask, &mask_push, sizeof(mask_push));
+    r_cmd_draw(device, cmd, 6, 0);
+
+    // Draw red on the left half: only passes depth if the 0-texture mask draw ran
+    r_cmd_bind_pipeline(device, cmd, textured);
+    r_cmd_bind_textures(device, cmd, textured, textures, 2, R_Filter::Nearest);
+    r_cmd_push_constants(device, cmd, textured, &push, sizeof(push));
+    r_cmd_bind_vertex_buffer(device, cmd, vertices, 0);
+    r_cmd_draw(device, cmd, 6, 0);
+    r_cmd_end_render_pass(device, cmd);
+    r_end_immediate(device, cmd);
+
+    u8 pixels[16 * 8 * 4] = {};
+    ASSERT_TRUE(r_read_image(device, target, 0, R_ImageLayout::ColorAttachment, pixels, sizeof(pixels)));
+    expect_pixel(pixels, 16, 2, 4, 255, 0, 0, 255);
+    expect_pixel(pixels, 16, 12, 4, 0, 0, 255, 255);
+
+    r_destroy_buffer(device, mask_vertices);
+    r_destroy_buffer(device, vertices);
+    r_destroy_pipeline(device, mask);
+    r_destroy_pipeline(device, textured);
+    r_destroy_framebuffer(device, fb);
+    r_destroy_render_pass(device, pass);
+    r_destroy_image(device, depth);
+    r_destroy_image(device, target);
+    r_destroy_image(device, lut);
+    r_destroy_image(device, albedo);
+}
+
 TEST_P(RenderDepthTest, invalid_depth_setups_are_rejected)
 {
     const R_ImageHandle color = make_target(8, 8, 1);

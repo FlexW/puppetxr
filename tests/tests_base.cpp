@@ -1,4 +1,7 @@
 #include "base.h"
+#if defined(__APPLE__)
+#include "platform_internal.h"
+#endif
 
 #include <gtest/gtest.h>
 #include <stdlib.h>
@@ -1261,6 +1264,65 @@ TEST_F(PlatformAppEventsTest, keys_the_pump_dispatches_are_handled_once)
     EXPECT_EQ(count(OS_EventType::KeyDown, OS_Key::W), 1u);
     like_the_pump(key_event(13, false));
     EXPECT_EQ(count(OS_EventType::KeyUp, OS_Key::W), 1u);
+}
+
+TEST_F(PlatformAppEventsTest, shutdown_removes_the_event_monitor)
+{
+    EXPECT_TRUE(os_mac_has_monitor());
+    os_destroy_window(window);
+    window = nullptr;
+    os_shutdown();
+    EXPECT_FALSE(os_mac_has_monitor()) << "cocoa_quit left the local event monitor registered";
+
+    ASSERT_TRUE(os_initialize(false));
+    EXPECT_TRUE(os_mac_has_monitor());
+    window = os_create_window("app events", 200, 150, false, 0, true);
+    ASSERT_NE(window, nullptr);
+    ns_window_of        = nullptr;
+    void* const windows = objc_send<void*>(app, "windows");
+    const u64   n       = objc_send<u64>(windows, "count");
+    for (u64 i = 0; i < n; i++)
+    {
+        void* const candidate = objc_send<void*>(windows, "objectAtIndex:", i);
+        void* const title     = objc_send<void*>(candidate, "title");
+        if (title && cstr_equal(objc_send<const char*>(title, "UTF8String"), "app events"))
+        {
+            ns_window_of = candidate;
+        }
+    }
+    ASSERT_NE(ns_window_of, nullptr);
+    OS_Event drain[64];
+    os_poll_events(drain, 64);
+    like_the_app(key_event(13, true));
+    EXPECT_EQ(count(OS_EventType::KeyDown, OS_Key::W), 1u);
+}
+
+static i32 shutdown_from_worker (void* user)
+{
+    OS_Atomic32& done = *(OS_Atomic32*)user;
+    os_shutdown();
+    os_atomic_store(&done, 1);
+    return 0;
+}
+
+// Regression: os_shutdown off the main thread posts stop_video_now when the main thread is busy,
+// and used to destroy queue_mutex and free queue while Cocoa windows still queued events
+TEST_F(PlatformAppEventsTest, deferred_shutdown_from_worker_thread_does_not_uaf_event_queue)
+{
+    OS_Atomic32 done   = {};
+    OS_Thread*  thread = os_thread_create("shutdown", shutdown_from_worker, &done);
+    ASSERT_NE(thread, nullptr);
+    while (os_atomic_load(&done) == 0)
+    {
+        like_the_app(key_event(13, true));
+        os_sleep_ns(1000000);
+    }
+    EXPECT_EQ(os_thread_join(thread), 0);
+    // Still before os_serve_posted runs stop_video_now on the main thread
+    like_the_app(key_event(13, false));
+    os_serve_posted(0);
+    window = nullptr;
+    EXPECT_FALSE(os_mac_has_monitor());
 }
 
 namespace

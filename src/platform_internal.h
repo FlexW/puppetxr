@@ -135,8 +135,9 @@ b8            os_win_from_wide      (const wchar_t* text, char* out, usize capac
 b8            os_mac_on_main_thread ();
 void          os_mac_queue_create   ();
 b8            os_mac_run_on_main    (OS_WindowThreadFunction* function, void* user, u32 timeout_ms); // false when the call did not run
-void          os_mac_post_to_main   (OS_WindowThreadFunction* function, void* user);
+b8            os_mac_post_to_main   (OS_WindowThreadFunction* function, void* user);
 void          os_mac_serve          (u64 ns);
 void          os_mac_lock_on_main   (OS_Mutex* mutex); // serves calls while it waits
 void          os_mac_unlocked       ();
+b8            os_mac_has_monitor    ();
 #endif

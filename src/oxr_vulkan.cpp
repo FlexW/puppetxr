@@ -183,14 +183,15 @@ static void join_extensions (const char* const* names, u32 count, char* out, usi
 }
 
 // Appends `extra` to the app's enabled extension list, skipping duplicates
-static u32 merge_extensions (const char* const* app_names, u32 app_count, const char* const* extra, u32 extra_count, const char** out, u32 capacity)
+static void merge_extensions (const char* const* app_names, u32 app_count, const char* const* extra, u32 extra_count, Array<const char*>& out)
 {
-    u32 count = 0;
-    for (u32 i = 0; i < app_count && count < capacity; i++)
+    out.clear();
+    out.reserve((usize)app_count + extra_count);
+    for (u32 i = 0; i < app_count; i++)
     {
-        out[count++] = app_names[i];
+        out.add(app_names[i]);
     }
-    for (u32 i = 0; i < extra_count && count < capacity; i++)
+    for (u32 i = 0; i < extra_count; i++)
     {
         b8 present = false;
         for (u32 k = 0; k < app_count; k++)
@@ -199,10 +200,9 @@ static u32 merge_extensions (const char* const* app_names, u32 app_count, const 
         }
         if (!present)
         {
-            out[count++] = extra[i];
+            out.add(extra[i]);
         }
     }
-    return count;
 }
 
 // Extensions the runtime needs on the app's instance for the mirror window. Without one of them
@@ -401,11 +401,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanInstanceKHR (XrInstance 
     const u32   window_count       = required_count;
     const u32   portability_count  = portability_instance_extensions(info->pfnGetInstanceProcAddr, required + required_count, 16 - required_count);
     required_count                += portability_count;
-    const char* merged[64];
-    const u32   merged_count = merge_extensions(info->vulkanCreateInfo->ppEnabledExtensionNames, info->vulkanCreateInfo->enabledExtensionCount, required, required_count, merged, 64);
+    Array<const char*> merged = {};
+    defer { merged.release(); };
+    merge_extensions(info->vulkanCreateInfo->ppEnabledExtensionNames, info->vulkanCreateInfo->enabledExtensionCount, required, required_count, merged);
     VkInstanceCreateInfo create_info    = *info->vulkanCreateInfo;
-    create_info.enabledExtensionCount   = merged_count;
-    create_info.ppEnabledExtensionNames = merged;
+    create_info.enabledExtensionCount   = (u32)merged.length;
+    create_info.ppEnabledExtensionNames = merged.data;
     if (portability_count > 0)
     {
         create_info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -450,11 +451,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanDeviceKHR (XrInstance in
     const char* required[16];
     u32         required_count  = required_device_extensions(!inst->vk_no_window_extensions, required, 16);
     required_count             += portability_device_extensions(info->pfnGetInstanceProcAddr, (VkInstance)inst->vk_instance, info->vulkanPhysicalDevice, required + required_count, 16 - required_count);
-    const char* merged[64];
-    const u32   merged_count = merge_extensions(info->vulkanCreateInfo->ppEnabledExtensionNames, info->vulkanCreateInfo->enabledExtensionCount, required, required_count, merged, 64);
+    Array<const char*> merged = {};
+    defer { merged.release(); };
+    merge_extensions(info->vulkanCreateInfo->ppEnabledExtensionNames, info->vulkanCreateInfo->enabledExtensionCount, required, required_count, merged);
     VkDeviceCreateInfo create_info      = *info->vulkanCreateInfo;
-    create_info.enabledExtensionCount   = merged_count;
-    create_info.ppEnabledExtensionNames = merged;
+    create_info.enabledExtensionCount   = (u32)merged.length;
+    create_info.ppEnabledExtensionNames = merged.data;
 
     *out_result = create(info->vulkanPhysicalDevice, &create_info, info->vulkanAllocator, out_device);
     if (*out_result != VK_SUCCESS)
@@ -547,6 +549,15 @@ XrResult oxr_vk_create_session_graphics (const OXR_Instance* inst, const XrBaseI
     if (binding->queueFamilyIndex >= family_count)
     {
         LOG_ERROR("Queue family %u is out of range (%u families)", binding->queueFamilyIndex, family_count);
+        return XR_ERROR_VALIDATION_FAILURE;
+    }
+    Array<VkQueueFamilyProperties> families = {};
+    defer { families.release(); };
+    families.resize(family_count);
+    get_families(binding->physicalDevice, &family_count, families.data);
+    if (binding->queueFamilyIndex >= family_count || binding->queueIndex >= families[binding->queueFamilyIndex].queueCount)
+    {
+        LOG_ERROR("Queue index %u is out of range for family %u (%u queues)", binding->queueIndex, binding->queueFamilyIndex, binding->queueFamilyIndex < family_count ? families[binding->queueFamilyIndex].queueCount : 0u);
         return XR_ERROR_VALIDATION_FAILURE;
     }
 
