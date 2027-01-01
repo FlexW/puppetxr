@@ -1052,10 +1052,10 @@ b8 os_delete_file (const char* path)
 
 b8 os_create_directory (const char* path)
 {
-    return path && (mkdir(path, 0700) == 0 || errno == EEXIST);
+    return path && (mkdir(path, 0700) == 0 || (errno == EEXIST && os_directory_exists(path)));
 }
 
-// $XDG_RUNTIME_DIR is per user, private and emptied at logout; /tmp is the fallback
+// $XDG_RUNTIME_DIR is per user, private and emptied at logout; on macOS $TMPDIR is per user (0700)
 b8 os_runtime_dir (char* out_path, usize size)
 {
     const char* runtime = os_env("XDG_RUNTIME_DIR");
@@ -1063,6 +1063,24 @@ b8 os_runtime_dir (char* out_path, usize size)
     {
         return cstr_format(out_path, size, "%s", runtime) < size;
     }
+#if defined(__APPLE__)
+    const char* temporary = os_env("TMPDIR");
+    if (temporary && temporary[0] && os_directory_exists(temporary))
+    {
+        usize length = cstr_length(temporary);
+        while (length > 1 && temporary[length - 1] == '/')
+        {
+            length--;
+        }
+        if (length >= size)
+        {
+            return false;
+        }
+        memory_copy(out_path, temporary, length);
+        out_path[length] = 0;
+        return true;
+    }
+#endif
     return cstr_format(out_path, size, "/tmp") < size;
 }
 

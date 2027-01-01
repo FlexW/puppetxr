@@ -33,8 +33,8 @@ Each listening simulator writes `<runtime dir>/puppetxr/<pid>.json`:
 {"pid":4711,"port":41825,"address":"127.0.0.1","app":"hello_xr","version":"0.1.0"}
 ```
 
-`<runtime dir>` is `$XDG_RUNTIME_DIR` (per user, emptied at logout), else `/tmp`; on Windows
-the user's temporary directory (`GetTempPathW`).
+`<runtime dir>` is `$XDG_RUNTIME_DIR` (per user, emptied at logout), on macOS `$TMPDIR`
+(per user), else `/tmp`; on Windows the user's temporary directory (`GetTempPathW`).
 
 The file holds an exclusive `flock` while the simulator runs (`os_lock_file_create`); on
 Windows an exclusive `LockFileEx` byte range past the end of the file, held through a read-only
@@ -84,7 +84,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | `body` | the 84 body tracking joints: name, position and orientation in stage space, tracked, confidence (`get_body_joints`, `docs/body-tracking.md`) |
 | `gesture list`, `gesture show <name>` | the loaded gestures' names, a gesture's JSON (`docs/hand-motion.md`) |
 | `gesture check <file>`, `gesture load <file\|dir>` | check a file of this machine (exit 1 with the error and its JSON path), load a file or every `.json` of a directory into the simulator by its path (made absolute here), named by the file |
-| `gesture play <name\|file.json> [left\|right] [k=v ...]` | play a loaded gesture or a file (sent inline, not kept) on that hand as its primary one (default the active hand) with params: `v` a number, `x,y,z` a point, else an expression (`target=head+forward*0.4`); prints the play id (`play`). An inline file must fit in a request line (16 KB); load larger ones |
+| `gesture play <name\|file.json> [left\|right] [k=v ...]` | play a loaded gesture or a file (sent inline, not kept) on that hand as its primary one (default the active hand) with params: `v` a number, `x,y,z` a point, else an expression (`target=head+forward*0.4`); prints the play id (`play`). An inline file must fit in a request line (32 KB); load larger ones |
 | `gesture wait <id>`, `gesture events <id>`, `gesture stop` | reply once the play ended, with `playing`, its `events` (name, frame, `time_ns`) and the frame (timeout at least 660 s); the same at once; stop the playing gesture |
 | `body get`, `body set <json>`, `body reset` | the body as JSON, JSON merged onto it, back to the configured body (`get_body`, `set_body`, `reset_body`) |
 | `body save <file>`, `body load <file>` | the body as JSON into a file of this machine; the configured body with the file's on top, in one request |
@@ -127,7 +127,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | `drift reset` | no drift and no rate |
 | `exit` | the session goes to STOPPING |
 | `send <json>` | one raw request |
-| `shell [once]` | commands or raw JSON lines from stdin, JSON replies on stdout; one connection, made once the target listens and moved to its next instance's server when the first goes away, each within `--timeout` (Unreal makes two instances, with no simulator between them); it gives up at once when a process id target has exited, whose discovery file may outlive it; `once` ends with its instance instead, for scripts that set up each one |
+| `shell [once]` | commands (supporting `'...'` literal and `"..."` quotes) or raw JSON lines from stdin, JSON replies on stdout; one connection, made once the target listens and moved to its next instance's server when the first goes away, each within `--timeout` (Unreal makes two instances, with no simulator between them); it gives up at once when a process id target has exited, whose discovery file may outlive it; `once` ends with its instance instead, for scripts that set up each one |
 
 - Without `--target` (or `PUPPETXR_TARGET`), the only running simulator is used. With several, the
   CLI lists them and fails. A number picks a pid, `host:port` connects directly (remote
@@ -140,7 +140,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 
 ## Protocol
 
-TCP, one JSON object per line in each direction (`\n` terminated, at most 4095 bytes per
+TCP, one JSON object per line in each direction (`\n` terminated, at most 32767 bytes per
 request).
 
 - Request: `{"id": <int>, "cmd": "<name>", ...}`. `id` is echoed, so a client may pipeline.
@@ -150,8 +150,9 @@ request).
   results `no_instance`, `invalid_argument`, `replaying`, `io`, `no_graphics`, `busy`,
   `not_available`.
 - The first request must be `{"cmd": "hello", "version": "<major.minor.patch>"}`. A mismatch is
-  answered with `version` and the connection is closed. The reply carries `version`, `pid`,
-  `app` and `frame`.
+  answered with `version` and the connection is closed; non-JSON before `hello` (such as a
+  cross-origin HTTP request) is answered with `bad_request` and also closes the connection. The
+  reply carries `version`, `pid`, `app` and `frame`.
 
 Commands mirror `PUPPETXR_Api` (`docs/control-api.md`), plus `get_haptic` (`device`, `output` default `main`): `status`, `get_pose`/`set_pose`
 (`device`, `position`, `orientation`), `set_active` (`device`, `active`), `get_input`/

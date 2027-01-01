@@ -2673,3 +2673,35 @@ TEST(Platform, lock_file_creation_survives_a_concurrent_reader)
 }
 #endif
 
+TEST(Platform, create_directory_rejects_an_existing_file)
+{
+    char dir[OS_MAX_PATH];
+    ASSERT_TRUE(os_create_temp_directory("puppetxr_dir_test", dir, sizeof(dir)));
+    char file[OS_MAX_PATH];
+    cstr_format(file, sizeof(file), "%s/plain", dir);
+    ASSERT_TRUE(os_write_file(file, "x", 1));
+    EXPECT_FALSE(os_create_directory(file));
+    EXPECT_TRUE(os_create_directory(dir));
+    os_delete_tree(dir);
+}
+
+#if defined(__APPLE__)
+TEST(Platform, runtime_dir_uses_tmpdir_on_macos_when_xdg_is_unset)
+{
+    const SavedEnv xdg("XDG_RUNTIME_DIR");
+    const SavedEnv tmp("TMPDIR");
+    char           dir[OS_MAX_PATH];
+    ASSERT_TRUE(os_create_temp_directory("puppetxr_runtime_dir", dir, sizeof(dir)));
+    char with_slash[OS_MAX_PATH];
+    cstr_format(with_slash, sizeof(with_slash), "%s/", dir);
+    os_unset_env("XDG_RUNTIME_DIR");
+    os_set_env("TMPDIR", with_slash);
+
+    char out[OS_MAX_PATH] = {};
+    ASSERT_TRUE(os_runtime_dir(out, sizeof(out)));
+    EXPECT_STREQ(out, dir);
+    os_delete_tree(dir);
+}
+#endif
+
+

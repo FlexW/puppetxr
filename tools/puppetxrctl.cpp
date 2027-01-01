@@ -8,9 +8,8 @@
 //
 
 #define CTL_MAX_SIMULATORS 64
-#define CTL_MAX_REQUEST    16384 // a body loaded from a file, two paths
-#define CTL_MAX_REPLY      65536
-#define CTL_MAX_WORDS      16
+#define CTL_MAX_REQUEST    32767          // matches API_MAX_LINE - 1 (plus trailing newline)
+#define CTL_MAX_REPLY      (1024 * 1024)  // upper bound on one reply line
 #define CTL_EXIT_OK        0
 #define CTL_EXIT_FAILED    1 // the simulator refused the command
 #define CTL_EXIT_USAGE     2
@@ -18,6 +17,14 @@
 
 namespace
 {
+
+enum class CTL_ReceiveStatus : u8
+{
+    Ok,
+    Timeout,
+    Closed,
+    TooLarge,
+};
 
 struct CTL_Simulator
 {
@@ -37,10 +44,9 @@ struct CTL_Discovery
 
 struct CTL_Connection
 {
-    OS_Socket* socket;
-    char       buffer[CTL_MAX_REPLY];
-    usize      length;
-    i32        next_id;
+    OS_Socket*  socket;
+    Array<char> buffer;
+    i32         next_id;
 };
 
 struct CTL_Options
@@ -219,6 +225,36 @@ static b8 parse_u32 (const char* text, u32& out_value)
     return value <= 0xFFFFFFFFull;
 }
 
+static b8 parse_i32 (const char* text, i32& out_value)
+{
+    if (!text || !text[0])
+    {
+        return false;
+    }
+    const b8    negative = text[0] == '-';
+    const char* start    = negative || text[0] == '+' ? text + 1 : text;
+    if (!start[0])
+    {
+        return false;
+    }
+    const u64 limit = negative ? 0x80000000ull : 0x7FFFFFFFull;
+    u64       value = 0;
+    for (const char* c = start; *c; c++)
+    {
+        if (*c < '0' || *c > '9')
+        {
+            return false;
+        }
+        value = value * 10 + (u64)(*c - '0');
+        if (value > limit)
+        {
+            return false;
+        }
+    }
+    out_value = negative ? (i32)(0ull - value) : (i32)value;
+    return true;
+}
+
 // "host:port" connects directly, a number picks a pid, anything else an app name
 static b8 resolve_target (const char* target, CTL_Simulator& out_simulator, b8 report)
 {
@@ -275,8 +311,16 @@ static b8 resolve_target (const char* target, CTL_Simulator& out_simulator, b8 r
     return false;
 }
 
+static void close_connection (CTL_Connection& connection)
+{
+    os_socket_close(connection.socket);
+    connection.socket = nullptr;
+    connection.buffer.clear();
+}
+
 static b8 send_all (const CTL_Connection& connection, const char* data, usize size, u32 timeout_ms)
 {
+    const u64 deadline = os_monotonic_ns() + (u64)timeout_ms * 1000000ull;
     while (size > 0)
     {
         usize                 sent   = 0;
@@ -285,9 +329,13 @@ static b8 send_all (const CTL_Connection& connection, const char* data, usize si
         {
             return false;
         }
-        if (result == OS_SocketResult::WouldBlock && !os_socket_wait(connection.socket, timeout_ms, true))
+        if (result == OS_SocketResult::WouldBlock)
         {
-            return false;
+            const u64 now = os_monotonic_ns();
+            if (now >= deadline || !os_socket_wait(connection.socket, (u32)((deadline - now) / 1000000ull) + 1, true))
+            {
+                return false;
+            }
         }
         data += sent;
         size -= sent;
@@ -295,58 +343,73 @@ static b8 send_all (const CTL_Connection& connection, const char* data, usize si
     return true;
 }
 
-// The next reply line, null-terminated in the connection buffer; false on timeout or close
-static b8 receive_line (CTL_Connection& connection, u32 timeout_ms, char*& out_line)
+// The next reply line, null-terminated in out_reply
+static CTL_ReceiveStatus receive_line (CTL_Connection& connection, u32 timeout_ms, Array<char>& out_reply)
 {
-    const u64 deadline = os_time_ns() + (u64)timeout_ms * 1000000ull;
+    const u64 deadline = os_monotonic_ns() + (u64)timeout_ms * 1000000ull;
+    out_reply.clear();
     while (true)
     {
-        for (usize i = 0; i < connection.length; i++)
+        for (usize i = 0; i < connection.buffer.length; i++)
         {
             if (connection.buffer[i] == '\n')
             {
-                connection.buffer[i] = 0;
-                out_line             = connection.buffer;
-                return true;
+                out_reply.add(connection.buffer.data, i);
+                out_reply.add(0);
+                connection.buffer.remove(0, i + 1);
+                return CTL_ReceiveStatus::Ok;
             }
         }
-        const u64 now = os_time_ns();
-        if (now >= deadline || connection.length == sizeof(connection.buffer) - 1 || !os_socket_wait(connection.socket, (u32)((deadline - now) / 1000000ull) + 1))
+        if (connection.buffer.length >= CTL_MAX_REPLY)
         {
-            return false;
+            return CTL_ReceiveStatus::TooLarge;
         }
-        usize received = 0;
-        if (os_socket_receive(connection.socket, connection.buffer + connection.length, sizeof(connection.buffer) - 1 - connection.length, received) == OS_SocketResult::Closed)
+        const u64 now = os_monotonic_ns();
+        if (now >= deadline || !os_socket_wait(connection.socket, (u32)((deadline - now) / 1000000ull) + 1))
         {
-            return false;
+            return CTL_ReceiveStatus::Timeout;
         }
-        connection.length += received;
+        char                  chunk[8192];
+        const usize           room     = CTL_MAX_REPLY - connection.buffer.length;
+        const usize           want     = room < sizeof(chunk) ? room : sizeof(chunk);
+        usize                 received = 0;
+        const OS_SocketResult result   = os_socket_receive(connection.socket, chunk, want, received);
+        if (result == OS_SocketResult::Closed)
+        {
+            return CTL_ReceiveStatus::Closed;
+        }
+        if (result == OS_SocketResult::Ok && received > 0)
+        {
+            connection.buffer.add(chunk, received);
+        }
     }
 }
 
-static void consume_line (CTL_Connection& connection, const char* line)
-{
-    const usize used = cstr_length(line) + 1;
-    memory_move(connection.buffer, connection.buffer + used, connection.length - used);
-    connection.length -= used;
-}
-
-static b8 request (CTL_Connection& connection, const char* line, u32 timeout_ms, char* out_reply, usize reply_size)
+static b8 request (CTL_Connection& connection, const char* line, u32 timeout_ms, Array<char>& out_reply)
 {
     if (!send_all(connection, line, cstr_length(line), timeout_ms) || !send_all(connection, "\n", 1, timeout_ms))
     {
         os_print_error("puppetxrctl: the connection to the simulator was lost\n");
         return false;
     }
-    char* reply = nullptr;
-    if (!receive_line(connection, timeout_ms, reply))
+    const CTL_ReceiveStatus status = receive_line(connection, timeout_ms, out_reply);
+    if (status == CTL_ReceiveStatus::Ok)
+    {
+        return true;
+    }
+    if (status == CTL_ReceiveStatus::Closed)
+    {
+        os_print_error("puppetxrctl: the connection to the simulator was lost\n");
+    }
+    else if (status == CTL_ReceiveStatus::TooLarge)
+    {
+        os_print_error("puppetxrctl: reply exceeded %u bytes\n", (u32)CTL_MAX_REPLY);
+    }
+    else
     {
         os_print_error("puppetxrctl: no reply within %u ms; the app may not be running frames\n", timeout_ms);
-        return false;
     }
-    cstr_copy(out_reply, reply_size, reply);
-    consume_line(connection, reply);
-    return true;
+    return false;
 }
 
 static b8 reply_ok (const char* reply)
@@ -363,8 +426,9 @@ static b8 reply_ok (const char* reply)
 
 static b8 connect (const CTL_Simulator& simulator, u32 timeout_ms, CTL_Connection& out_connection)
 {
-    out_connection        = {};
-    out_connection.socket = os_socket_connect(simulator.address, (u16)simulator.port, timeout_ms);
+    close_connection(out_connection);
+    out_connection.next_id = 0;
+    out_connection.socket  = os_socket_connect(simulator.address, (u16)simulator.port, timeout_ms);
     if (!out_connection.socket)
     {
         os_print_error("puppetxrctl: cannot connect to %s:%u\n", simulator.address, simulator.port);
@@ -374,21 +438,24 @@ static b8 connect (const CTL_Simulator& simulator, u32 timeout_ms, CTL_Connectio
     version_string(version, sizeof(version));
     char hello[128];
     cstr_format(hello, sizeof(hello), "{\"id\":0,\"cmd\":\"hello\",\"version\":\"%s\"}", version);
-    char reply[CTL_MAX_REPLY];
-    if (!request(out_connection, hello, timeout_ms, reply, sizeof(reply)))
+    Array<char> reply = {};
+    defer { reply.release(); };
+    if (!request(out_connection, hello, timeout_ms, reply))
     {
+        close_connection(out_connection);
         return false;
     }
-    if (!reply_ok(reply))
+    if (!reply_ok(reply.data))
     {
-        JsonParser* parser = json_parse_from_string(reply);
+        JsonParser* parser       = json_parse_from_string(reply.data);
         char        message[256] = {};
         if (parser)
         {
             json_find_string(json_get_root(parser), "message", message, nullptr, sizeof(message));
             json_release(parser);
         }
-        os_print_error("puppetxrctl: %s\n", message[0] ? message : reply);
+        os_print_error("puppetxrctl: %s\n", message[0] ? message : reply.data);
+        close_connection(out_connection);
         return false;
     }
     out_connection.next_id = 1;
@@ -414,7 +481,23 @@ static void append_json_string (char* out, usize size, const char* value)
         {
             append(out, size, "\\%c", *c);
         }
-        else if ((u8)*c >= 0x20)
+        else if (*c == '\n')
+        {
+            append(out, size, "\\n");
+        }
+        else if (*c == '\r')
+        {
+            append(out, size, "\\r");
+        }
+        else if (*c == '\t')
+        {
+            append(out, size, "\\t");
+        }
+        else if ((u8)*c < 0x20)
+        {
+            append(out, size, "\\u%04x", (u32)(u8)*c);
+        }
+        else
         {
             append(out, size, "%c", *c);
         }
@@ -716,11 +799,12 @@ static b8 build_drift_request (u32 count, const char* const* words, char* out, u
 // A param value of `gesture play`: a number, x,y,z as a point, else an expression
 static void append_gesture_param (char* out, usize size, const char* key, const char* value)
 {
-    f32        number = 0.0f;
-    f32        xyz[3] = {};
-    char       parts[3][64] = {};
-    u32        n            = 0;
-    const char* at          = value;
+    f32         number       = 0.0f;
+    f32         xyz[3]       = {};
+    char        parts[3][64] = {};
+    u32         n            = 0;
+    b8          extra        = false;
+    const char* at           = value;
     while (n < 3)
     {
         const char* comma = at;
@@ -739,19 +823,21 @@ static void append_gesture_param (char* out, usize size, const char* key, const 
         {
             break;
         }
-        at = comma + 1;
+        extra = n == 3;
+        at    = comma + 1;
     }
+    append_json_string(out, size, key);
+    append(out, size, ":");
     if (parse_float(value, number))
     {
-        append(out, size, "\"%s\":%.9g", key, (f64)number);
+        append(out, size, "%.9g", (f64)number);
     }
-    else if (n == 3 && *at && parse_float(parts[0], xyz[0]) && parse_float(parts[1], xyz[1]) && parse_float(parts[2], xyz[2]))
+    else if (n == 3 && !extra && parse_float(parts[0], xyz[0]) && parse_float(parts[1], xyz[1]) && parse_float(parts[2], xyz[2]))
     {
-        append(out, size, "\"%s\":[%.9g,%.9g,%.9g]", key, (f64)xyz[0], (f64)xyz[1], (f64)xyz[2]);
+        append(out, size, "[%.9g,%.9g,%.9g]", (f64)xyz[0], (f64)xyz[1], (f64)xyz[2]);
     }
     else
     {
-        append(out, size, "\"%s\":", key);
         append_json_string(out, size, value);
     }
 }
@@ -983,9 +1069,12 @@ static b8 save_body (const char* reply, const char* key, const char* path)
     {
         return false;
     }
-    char line[CTL_MAX_REPLY];
-    cstr_format(line, sizeof(line), "%.*s\n", (int)length, text);
-    if (!os_write_file(path, line, cstr_length(line)))
+    Array<char> line = {};
+    defer { line.release(); };
+    line.reserve(length + 1);
+    line.add(text, length);
+    line.add('\n');
+    if (!os_write_file(path, line.data, line.length))
     {
         os_print_error("puppetxrctl: cannot write %s\n", path);
         return false;
@@ -1346,29 +1435,27 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
     }
     else if (cstr_equal(command, "anchors") && cstr_equal(words[1], "fault") && (count == 4 || count == 5))
     {
-        char* end      = nullptr;
-        const long code = strtol(words[3], &end, 10);
-        u32  times     = 1;
-        if (!end || *end || (count == 5 && !parse_u32(words[4], times)))
+        i32 code  = 0;
+        u32 times = 1;
+        if (!parse_i32(words[3], code) || (count == 5 && !parse_u32(words[4], times)))
         {
             return false;
         }
         append(out, size, ",\"cmd\":\"set_anchor_fault\"");
         append_string(out, size, "op", words[2]);
-        append(out, size, ",\"result\":%ld,\"count\":%u", code, times);
+        append(out, size, ",\"result\":%d,\"count\":%u", code, times);
     }
     else if (cstr_equal(command, "frame") && (count == 4 || count == 5) && cstr_equal(words[1], "fault"))
     {
-        char*      end   = nullptr;
-        const long code  = strtol(words[3], &end, 10);
-        u32        times = 1;
-        if (!end || *end || (count == 5 && !parse_u32(words[4], times)))
+        i32 code  = 0;
+        u32 times = 1;
+        if (!parse_i32(words[3], code) || (count == 5 && !parse_u32(words[4], times)))
         {
             return false;
         }
         append(out, size, ",\"cmd\":\"set_frame_fault\"");
         append_string(out, size, "op", words[2]);
-        append(out, size, ",\"result\":%ld,\"count\":%u", code, times);
+        append(out, size, ",\"result\":%d,\"count\":%u", code, times);
     }
     else if (cstr_equal(command, "anchors") && cstr_equal(words[1], "timing") && count == 4)
     {
@@ -1406,6 +1493,11 @@ static b8 build_request (u32 count, const char* const* words, i32 id, char* out,
     }
     else
     {
+        return false;
+    }
+    if (cstr_length(out) + 1 >= size)
+    {
+        os_print_error("puppetxrctl: request exceeded %u bytes\n", (u32)(size - 1));
         return false;
     }
     append(out, size, "}");
@@ -1466,8 +1558,16 @@ static i32 run_list (b8 json)
         os_print("[");
         for (u32 i = 0; i < discovery.count; i++)
         {
-            const CTL_Simulator& s = discovery.simulators[i];
-            os_print("%s{\"pid\":%u,\"address\":\"%s\",\"port\":%u,\"version\":\"%s\",\"app\":\"%s\"}", i ? "," : "", s.pid, s.address, s.port, s.version, s.app);
+            const CTL_Simulator& s           = discovery.simulators[i];
+            char                 entry[1024] = {};
+            append(entry, sizeof(entry), "%s{\"pid\":%u,\"address\":", i ? "," : "", s.pid);
+            append_json_string(entry, sizeof(entry), s.address);
+            append(entry, sizeof(entry), ",\"port\":%u,\"version\":", s.port);
+            append_json_string(entry, sizeof(entry), s.version);
+            append(entry, sizeof(entry), ",\"app\":");
+            append_json_string(entry, sizeof(entry), s.app);
+            append(entry, sizeof(entry), "}");
+            os_print("%s", entry);
         }
         os_print("]\n");
         return CTL_EXIT_OK;
@@ -1509,7 +1609,6 @@ static b8 connect_when_listening (const CTL_Options& options, u32 skip_port, CTL
         // waits for the next like a missing one
         if (resolve_target(options.target, next, false) && next.port != skip_port)
         {
-            os_socket_close(connection.socket);
             const i32 next_id = connection.next_id;
             if (connect(next, options.timeout_ms, connection))
             {
@@ -1533,13 +1632,92 @@ static b8 follow_target (const CTL_Options& options, CTL_Simulator& inout_simula
     return connect_when_listening(options, inout_simulator.port, inout_simulator, connection);
 }
 
+// Splits a shell line into words in place; supports '...' (literal) and "..." (\" and \\)
+static b8 split_shell_words (char* line, Array<const char*>& out_words)
+{
+    out_words.clear();
+    char* src = line; // NOLINT(misc-const-correctness): false positive, writes through dst
+    while (*src)
+    {
+        while (*src == ' ' || *src == '\t')
+        {
+            src++;
+        }
+        if (!*src)
+        {
+            break;
+        }
+        char* dst = src;
+        out_words.add(dst);
+        while (*src && *src != ' ' && *src != '\t')
+        {
+            if (*src == '\'')
+            {
+                src++;
+                while (*src && *src != '\'')
+                {
+                    *dst++ = *src++;
+                }
+                if (*src != '\'')
+                {
+                    return false;
+                }
+                src++;
+            }
+            else if (*src == '"')
+            {
+                src++;
+                while (*src && *src != '"')
+                {
+                    if (*src == '\\' && (src[1] == '"' || src[1] == '\\'))
+                    {
+                        src++;
+                    }
+                    *dst++ = *src++;
+                }
+                if (*src != '"')
+                {
+                    return false;
+                }
+                src++;
+            }
+            else
+            {
+                *dst++ = *src++;
+            }
+        }
+        if (*src)
+        {
+            src++;
+        }
+        *dst = 0;
+    }
+    return true;
+}
+
 static i32 run_shell (CTL_Connection& connection, CTL_Simulator& simulator, const CTL_Options& options, b8 once)
 {
-    char line[CTL_MAX_REQUEST];
-    i32  status = CTL_EXIT_OK;
+    char               line[CTL_MAX_REQUEST];
+    Array<const char*> words  = {};
+    Array<char>        reply  = {};
+    defer {
+        words.release();
+        reply.release();
+    };
+    i32 status = CTL_EXIT_OK;
     while (fgets(line, sizeof(line), stdin))
     {
         usize length = cstr_length(line);
+        if (length == sizeof(line) - 1 && line[length - 1] != '\n' && !feof(stdin))
+        {
+            int ch = 0;
+            while ((ch = fgetc(stdin)) != '\n' && ch != EOF)
+            {
+            }
+            os_print("{\"id\":null,\"ok\":false,\"error\":\"usage\",\"message\":\"line exceeded %u bytes\"}\n", (u32)(sizeof(line) - 1));
+            status = CTL_EXIT_FAILED;
+            continue;
+        }
         while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
         {
             line[--length] = 0;
@@ -1548,46 +1726,38 @@ static i32 run_shell (CTL_Connection& connection, CTL_Simulator& simulator, cons
         {
             continue;
         }
-        char  request_line[CTL_MAX_REQUEST];
-        u32   timeout = options.timeout_ms;
-        if (line[0] == '{')
+        char     request_line[CTL_MAX_REQUEST];
+        u32      timeout = options.timeout_ms;
+        const b8 raw     = line[0] == '{';
+        if (raw)
         {
             cstr_copy(request_line, sizeof(request_line), line);
         }
         else
         {
-            const char* words[CTL_MAX_WORDS];
-            u32         count = 0;
-            for (char* c = line; *c && count < CTL_MAX_WORDS;) // NOLINT(misc-const-correctness): false positive, writes through c
-            {
-                while (*c == ' ' || *c == '\t')
-                {
-                    *c++ = 0;
-                }
-                if (*c)
-                {
-                    words[count++] = c;
-                }
-                while (*c && *c != ' ' && *c != '\t')
-                {
-                    c++;
-                }
-            }
-            if (!build_request(count, words, connection.next_id++, request_line, sizeof(request_line), timeout))
+            if (!split_shell_words(line, words) || !build_request((u32)words.length, words.data, connection.next_id++, request_line, sizeof(request_line), timeout))
             {
                 os_print("{\"id\":null,\"ok\":false,\"error\":\"usage\",\"message\":\"see puppetxrctl --help\"}\n");
                 status = CTL_EXIT_FAILED;
                 continue;
             }
         }
-        char reply[CTL_MAX_REPLY];
-        if (!request(connection, request_line, timeout, reply, sizeof(reply)) &&
-            (once || !follow_target(options, simulator, connection) || !request(connection, request_line, timeout, reply, sizeof(reply))))
+        if (!request(connection, request_line, timeout, reply) &&
+            (once || !follow_target(options, simulator, connection) || !request(connection, request_line, timeout, reply)))
         {
             return CTL_EXIT_CONNECT;
         }
-        os_print("%s\n", reply);
-        status = reply_ok(reply) ? status : CTL_EXIT_FAILED;
+        if (!raw && words.length == 3 && (cstr_equal(words[0], "body") || cstr_equal(words[0], "face")) && cstr_equal(words[1], "save") && reply_ok(reply.data))
+        {
+            if (!save_body(reply.data, words[0], words[2]))
+            {
+                os_print("{\"id\":null,\"ok\":false,\"error\":\"io\",\"message\":\"cannot write file\"}\n");
+                status = CTL_EXIT_FAILED;
+                continue;
+            }
+        }
+        os_print("%s\n", reply.data);
+        status = reply_ok(reply.data) ? status : CTL_EXIT_FAILED;
     }
     return status;
 }
@@ -1650,37 +1820,51 @@ int main (int argc, char** argv) // NOLINT(misc-const-correctness): the signatur
     u32  timeout = options.timeout_ms;
     if (cstr_equal(command, "send") && count == 2)
     {
+        if (cstr_length(words[1]) >= sizeof(request_line))
+        {
+            os_print_error("puppetxrctl: request exceeded %u bytes\n", (u32)(sizeof(request_line) - 1));
+            return CTL_EXIT_USAGE;
+        }
         cstr_copy(request_line, sizeof(request_line), words[1]);
     }
-    else if (!cstr_equal(command, "shell") && !build_request(count, words, 1, request_line, sizeof(request_line), timeout))
+    else if (cstr_equal(command, "shell"))
+    {
+        if (count > 2 || (count == 2 && !cstr_equal(words[1], "once")))
+        {
+            os_print_error("%s", ctl_usage);
+            return CTL_EXIT_USAGE;
+        }
+    }
+    else if (!build_request(count, words, 1, request_line, sizeof(request_line), timeout))
     {
         os_print_error("%s", ctl_usage);
         return CTL_EXIT_USAGE;
     }
 
-    CTL_Simulator   simulator = {};
-    CTL_Connection* connection = (CTL_Connection*)os_memory_alloc(sizeof(CTL_Connection));
+    CTL_Simulator  simulator  = {};
+    CTL_Connection connection = {};
     defer {
-        os_socket_close(connection->socket);
-        os_memory_release(connection);
+        close_connection(connection);
+        connection.buffer.release();
     };
     if (cstr_equal(command, "shell"))
     {
-        return connect_when_listening(options, 0, simulator, *connection) ? run_shell(*connection, simulator, options, count == 2 && cstr_equal(words[1], "once")) : CTL_EXIT_CONNECT;
+        return connect_when_listening(options, 0, simulator, connection) ? run_shell(connection, simulator, options, count == 2 && cstr_equal(words[1], "once")) : CTL_EXIT_CONNECT;
     }
-    if (!resolve_target(options.target, simulator, true) || !connect(simulator, options.timeout_ms, *connection))
+    if (!resolve_target(options.target, simulator, true) || !connect(simulator, options.timeout_ms, connection))
     {
         return CTL_EXIT_CONNECT;
     }
-    char reply[CTL_MAX_REPLY];
-    if (!request(*connection, request_line, timeout, reply, sizeof(reply)))
+    Array<char> reply = {};
+    defer { reply.release(); };
+    if (!request(connection, request_line, timeout, reply))
     {
         return CTL_EXIT_CONNECT;
     }
-    if ((cstr_equal(command, "body") || cstr_equal(command, "face")) && count == 3 && cstr_equal(words[1], "save") && reply_ok(reply))
+    if ((cstr_equal(command, "body") || cstr_equal(command, "face")) && count == 3 && cstr_equal(words[1], "save") && reply_ok(reply.data))
     {
-        return save_body(reply, command, words[2]) ? CTL_EXIT_OK : CTL_EXIT_FAILED;
+        return save_body(reply.data, command, words[2]) ? CTL_EXIT_OK : CTL_EXIT_FAILED;
     }
-    print_reply(reply, options.json);
-    return reply_ok(reply) ? CTL_EXIT_OK : CTL_EXIT_FAILED;
+    print_reply(reply.data, options.json);
+    return reply_ok(reply.data) ? CTL_EXIT_OK : CTL_EXIT_FAILED;
 }

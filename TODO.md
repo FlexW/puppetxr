@@ -27,9 +27,6 @@ Windows (step 10; docs/building.md "Windows", "Windows releases"):
 - [ ] the mirror window, UI and input on the window thread by hand; puppetxrctl against a running app outside the tests
 - [ ] the unpacked zip with `install-runtime.ps1` (and `-Uninstall`) runs hello_xr; Windows 10 1809 still loads the DLL
 
-Release workflow (`.github/workflows/release.yml`, docs/building.md "Releasing"):
-- [ ] the control API tests (`ApiControlPausedTest.*`) hang until the ctest timeout (25 min) when the control socket cannot connect (a network namespace without loopback) instead of failing fast
-
 Motion recorder APK (`tools/recorder/build_apk.sh`, docs/recorder.md):
 - [ ] measure the pinch in `XR_FB_hand_tracking_aim` that a Quest 3 reports to an app on OVRPlugin: it left it at 0 for the recorder, a plain OpenXR app (docs/recorder.md, On a Quest 3), and puppetxr reports it to every app as OVRPlugin has no other (`oxr_xrLocateHandJointsEXT`)
 - [ ] on a Quest 3: `build_apk.sh --run` starts it in the headset with passthrough, the panel ahead; poking RECORD with the index tip records a step and `pull.sh` fetches takes that parse, with both hands, the aim state and the data source; a `push_protocol.sh` protocol replaces the built-in one at the next start. The recorder has only run on puppetxr so far

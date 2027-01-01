@@ -265,13 +265,17 @@ SCRIPTS = {
 
 
 def discovery_file(pid):
-    # os_runtime_dir: GetTempPath on Windows, which reads TMP before TEMP
+    # os_runtime_dir: GetTempPath on Windows, $XDG_RUNTIME_DIR then $TMPDIR on macOS, else /tmp
     if sys.platform == "win32":
         runtime = os.environ.get("TMP") or os.environ.get("TEMP") or os.environ.get("USERPROFILE", "")
         return os.path.join(runtime, "puppetxr", f"{pid}.json")
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-    if not os.path.isdir(runtime):
-        runtime = "/tmp"
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime or not os.path.isdir(runtime):
+        runtime = os.environ.get("TMPDIR") if sys.platform == "darwin" else None
+        if runtime and os.path.isdir(runtime):
+            runtime = runtime.rstrip("/") or "/"
+        else:
+            runtime = "/tmp"
     return os.path.join(runtime, "puppetxr", f"{pid}.json")
 
 

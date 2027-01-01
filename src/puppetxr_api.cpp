@@ -10,12 +10,11 @@
 //
 
 #define API_MAX_CLIENTS 8
-#define API_MAX_LINE    16384 // a body loaded from a file fits
-#define API_MAX_BODY_JSON 12288
+#define API_MAX_LINE    32768 // a full body loaded from a file fits
+#define API_MAX_BODY_JSON 32768
 // How long a frame reply waits for the frames in flight to end, for an app that waits for frames
 // it never ends
 #define API_END_FRAME_WAIT_NS 1000000000ull
-#define API_MAX_REPLY   16384
 #define API_MAX_LISTED_ANCHORS 64
 
 namespace
@@ -29,9 +28,11 @@ struct API_Client
     Array<char> output;       // what the socket did not take yet
     b8          greeted;      // sent a matching hello
     b8          closing;      // close once the output is flushed
+    u64         closing_ns;   // when closing began, so a stalled peer cannot hold a slot
     b8          waiting;      // a wait_frames reply is due at wait_frame, once its frames ended
     u64         wait_frame;
     u64         reached_ns;   // when wait_frame was reached, 0 before
+    b8          wait_has_id;
     i64         wait_id;
     u32         wait_gesture; // a wait_gesture reply is due once this play ended
     u32         reply_gesture; // the play whose events the due reply carries
@@ -45,15 +46,14 @@ struct API_Server
     OS_LockFile* discovery;
     char         app[128];
     API_Client   clients[API_MAX_CLIENTS];
-    b8           paused;    // xrWaitFrame waits for steps or a resume
-    u64          steps;     // frames a paused simulator may still run
-    b8           connected; // some client greeted since the server started
+    b8           paused;     // xrWaitFrame waits until sim_frame_index < step_until or resume
+    u64          step_until; // frame index at which a paused simulator stops again
+    b8           connected;  // some client greeted since the server started
 };
 
 struct API_Reply
 {
-    char  text[API_MAX_REPLY];
-    usize length;
+    Array<char> text;
 };
 
 } // namespace
@@ -111,7 +111,6 @@ static PUPPETXR_Result api_get_status (PUPPETXR_Status* out_status)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    const OXR_RecordStatus record = oxr_record_status();
     oxr_lock();
     defer { oxr_unlock(); };
     const SIM_Sim* sim = oxr_get_sim();
@@ -119,6 +118,7 @@ static PUPPETXR_Result api_get_status (PUPPETXR_Status* out_status)
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
     }
+    const OXR_RecordStatus record = oxr_record_status();
     const PUPPETXR_Status status = {
         .struct_size      = out_status->struct_size,
         .frame_index      = sim_frame_index(sim),
@@ -174,12 +174,12 @@ static PUPPETXR_Result api_set_device_pose (PUPPETXR_Device device, const PUPPET
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -196,12 +196,12 @@ static PUPPETXR_Result api_set_device_active (PUPPETXR_Device device, int32_t ac
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -246,12 +246,12 @@ static PUPPETXR_Result api_set_input (PUPPETXR_Device device, const char* name, 
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -276,12 +276,12 @@ static PUPPETXR_Result api_set_fixed_step (int32_t enabled)
 
 static PUPPETXR_Result api_set_controls_enabled (int32_t enabled)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -293,12 +293,12 @@ static PUPPETXR_Result api_set_controls_enabled (int32_t enabled)
 
 static PUPPETXR_Result api_recenter ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -314,6 +314,8 @@ static PUPPETXR_Result api_set_mirror_view (PUPPETXR_MirrorView view)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -328,6 +330,8 @@ static PUPPETXR_Result api_screenshot (const char* path)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -353,6 +357,8 @@ static PUPPETXR_Result api_record_start (const char* path)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -370,6 +376,8 @@ static PUPPETXR_Result api_record_start (const char* path)
 
 static PUPPETXR_Result api_record_stop ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -387,6 +395,8 @@ static PUPPETXR_Result api_replay_start (const char* path)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -396,6 +406,8 @@ static PUPPETXR_Result api_replay_start (const char* path)
 
 static PUPPETXR_Result api_replay_stop ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -406,6 +418,8 @@ static PUPPETXR_Result api_replay_stop ()
 
 static PUPPETXR_Result api_request_exit ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -437,6 +451,8 @@ static PUPPETXR_Result api_set_controller (PUPPETXR_Controller controller)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -469,12 +485,12 @@ static PUPPETXR_Result api_set_hand_source (PUPPETXR_Device hand, PUPPETXR_HandS
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -502,6 +518,8 @@ static PUPPETXR_Result api_set_room (const char* name)
 
 static PUPPETXR_Result api_get_room (char* out_name, uint32_t size)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -564,12 +582,12 @@ static PUPPETXR_Result api_set_profile (const char* name)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -617,12 +635,12 @@ static PUPPETXR_Result api_get_profile (char* out_name, uint32_t size)
 
 static PUPPETXR_Result api_reset (b8 hands_only)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -667,12 +685,12 @@ static PUPPETXR_Result api_point_hand (PUPPETXR_Device hand, uint32_t view, floa
         }
         grip_from_ray.orientation = zm::normalize(grip_from_ray.orientation);
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -697,12 +715,12 @@ static PUPPETXR_Result aim_hand (PUPPETXR_Device hand, uint32_t view, float u, f
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -725,12 +743,12 @@ static PUPPETXR_Result api_control_key (const char* name, int32_t down)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -746,12 +764,12 @@ static PUPPETXR_Result api_control_mouse (f32 dx, f32 dy)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -846,12 +864,12 @@ static PUPPETXR_Result api_get_body (char* out_json, uint32_t size, uint32_t* ou
 
 static PUPPETXR_Result set_body_json (const JsonValue& root, b8 replace)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -872,6 +890,8 @@ static PUPPETXR_Result api_set_body (const char* json)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -887,12 +907,12 @@ static PUPPETXR_Result api_set_body (const char* json)
 
 static PUPPETXR_Result api_reset_body ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -975,12 +995,12 @@ static PUPPETXR_Result api_get_face (char* out_json, uint32_t size, uint32_t* ou
 
 static PUPPETXR_Result set_face_json (const JsonValue& root, b8 replace)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1001,6 +1021,8 @@ static PUPPETXR_Result api_set_face (const char* json)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -1016,12 +1038,12 @@ static PUPPETXR_Result api_set_face (const char* json)
 
 static PUPPETXR_Result api_reset_face ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1037,6 +1059,8 @@ static PUPPETXR_Result api_get_anchors (PUPPETXR_Anchor* out_anchors, uint32_t c
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (!oxr_get_sim())
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
@@ -1116,6 +1140,8 @@ static PUPPETXR_Result api_type_text (const char* text)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
@@ -1129,8 +1155,6 @@ static PUPPETXR_Result api_type_text (const char* text)
     {
         return PUPPETXR_ERROR_NOT_AVAILABLE;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1311,12 +1335,12 @@ static PUPPETXR_Result api_play_gesture (const char* name_or_json, PUPPETXR_Devi
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
     *out_id = 0;
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1336,12 +1360,12 @@ static PUPPETXR_Result api_play_gesture (const char* name_or_json, PUPPETXR_Devi
 
 static PUPPETXR_Result api_stop_gesture ()
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1392,12 +1416,12 @@ static PUPPETXR_Result api_add_prop (const PUPPETXR_Prop* prop, uint32_t* out_id
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1414,12 +1438,12 @@ static PUPPETXR_Result api_update_prop (uint32_t id, const PUPPETXR_Prop* prop)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1430,12 +1454,12 @@ static PUPPETXR_Result api_update_prop (uint32_t id, const PUPPETXR_Prop* prop)
 
 static PUPPETXR_Result api_remove_prop (uint32_t id)
 {
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1531,12 +1555,12 @@ static PUPPETXR_Result api_set_tracking_drift (const PUPPETXR_Pose* drift)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1552,12 +1576,12 @@ static PUPPETXR_Result api_set_tracking_drift_rate (const float* velocity, float
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
+    oxr_lock();
+    defer { oxr_unlock(); };
     if (replaying())
     {
         return PUPPETXR_ERROR_REPLAYING;
     }
-    oxr_lock();
-    defer { oxr_unlock(); };
     SIM_Sim* sim = oxr_get_sim();
     if (!sim)
     {
@@ -1619,9 +1643,13 @@ static PUPPETXR_LogLevel log_level_to_api (OS_LogLevel level)
 
 static void forward_log (OS_LogLevel level, const char* text, void*)
 {
+    if (!g_log_mutex)
+    {
+        return;
+    }
     os_mutex_lock(g_log_mutex);
     const PUPPETXR_LogCallback callback = g_log_callback;
-    void* const             user     = g_log_user;
+    void* const                user     = g_log_user;
     os_mutex_unlock(g_log_mutex);
     if (callback)
     {
@@ -1655,12 +1683,17 @@ static PUPPETXR_Result api_set_log_callback (PUPPETXR_LogCallback callback, void
     return PUPPETXR_SUCCESS;
 }
 
-// Runs when the loader unloads the runtime, like release_runtime_on_unload
+// Runs when the loader loads and unloads the runtime, like release_runtime_on_unload
 namespace
 {
 
 struct ReleaseLogCallbackOnUnload
 {
+    ReleaseLogCallbackOnUnload ()
+    {
+        g_log_mutex = os_mutex_create();
+    }
+
     ~ReleaseLogCallbackOnUnload ()
     {
         os_set_log_callback(nullptr, nullptr);
@@ -1683,10 +1716,19 @@ static const ReleaseLogCallbackOnUnload release_log_callback_on_unload;
 //
 
 static API_Server g_server;
+static u64        g_server_generation;
 
 static void version_string (char* out, usize size)
 {
     cstr_format(out, size, "%u.%u.%u", (u32)PUPPETXR_BUILD_VERSION_MAJOR, (u32)PUPPETXR_BUILD_VERSION_MINOR, (u32)PUPPETXR_BUILD_VERSION_PATCH);
+}
+
+static void reply_append_bytes (API_Reply& reply, const char* data, usize size)
+{
+    if (size > 0)
+    {
+        reply.text.add(data, size);
+    }
 }
 
 static void reply_append (API_Reply& reply, const char* fmt, ...) PRINTF_LIKE(2, 3);
@@ -1694,10 +1736,18 @@ static void reply_append (API_Reply& reply, const char* fmt, ...)
 {
     va_list args = {};
     va_start(args, fmt);
-    const usize free = sizeof(reply.text) - reply.length;
-    const usize used = cstr_format_v(reply.text + reply.length, free, fmt, args);
+    va_list measure = {};
+    va_copy(measure, args);
+    const usize needed = cstr_format_v(nullptr, 0, fmt, measure);
+    va_end(measure);
+    if (needed > 0)
+    {
+        const usize offset = reply.text.length;
+        reply.text.reserve(offset + needed + 1);
+        cstr_format_v(reply.text.data + offset, needed + 1, fmt, args);
+        reply.text.length = offset + needed;
+    }
     va_end(args);
-    reply.length += zm::min(used, free > 0 ? free - 1 : 0);
 }
 
 static void reply_key (API_Reply& reply, const char* key)
@@ -1705,10 +1755,9 @@ static void reply_key (API_Reply& reply, const char* key)
     reply_append(reply, ",\"%s\":", key);
 }
 
-static void reply_string (API_Reply& reply, const char* key, const char* value)
+static void reply_json_string (API_Reply& reply, const char* value)
 {
-    reply_key(reply, key);
-    reply_append(reply, "\"");
+    reply_append_bytes(reply, "\"", 1);
     for (const char* c = value ? value : ""; *c; c++)
     {
         if (*c == '"' || *c == '\\')
@@ -1721,10 +1770,60 @@ static void reply_string (API_Reply& reply, const char* key, const char* value)
         }
         else
         {
-            reply_append(reply, "%c", *c);
+            reply_append_bytes(reply, c, 1);
         }
     }
-    reply_append(reply, "\"");
+    reply_append_bytes(reply, "\"", 1);
+}
+
+static void reply_string (API_Reply& reply, const char* key, const char* value)
+{
+    reply_key(reply, key);
+    reply_json_string(reply, value);
+}
+
+// Strips insignificant whitespace outside JSON strings so multi-line files stay on one reply line
+static void reply_compact_json (API_Reply& reply, const char* json)
+{
+    b8 in_string = false;
+    b8 escaped   = false;
+    for (const char* c = json ? json : ""; *c; c++)
+    {
+        if (in_string)
+        {
+            if ((u8)*c < 0x20)
+            {
+                reply_append(reply, "\\u%04x", (u32)(u8)*c);
+                escaped = false;
+            }
+            else
+            {
+                reply_append_bytes(reply, c, 1);
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (*c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (*c == '"')
+                {
+                    in_string = false;
+                }
+            }
+            continue;
+        }
+        if (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n')
+        {
+            continue;
+        }
+        reply_append_bytes(reply, c, 1);
+        if (*c == '"')
+        {
+            in_string = true;
+        }
+    }
 }
 
 static void reply_u64 (API_Reply& reply, const char* key, u64 value)
@@ -1794,6 +1893,15 @@ static const char* result_name (PUPPETXR_Result result)
     return "unknown";
 }
 
+static void client_mark_closing (API_Client& client)
+{
+    client.closing = true;
+    if (client.closing_ns == 0)
+    {
+        client.closing_ns = os_monotonic_ns();
+    }
+}
+
 static void client_send (API_Client& client, const char* data, usize size)
 {
     if (client.output.length == 0)
@@ -1801,18 +1909,21 @@ static void client_send (API_Client& client, const char* data, usize size)
         usize sent = 0;
         if (os_socket_send(client.socket, data, size, sent) == OS_SocketResult::Closed)
         {
-            client.closing = true;
+            client_mark_closing(client);
             return;
         }
         data += sent;
         size -= sent;
     }
-    client.output.add(data, size);
+    if (size > 0)
+    {
+        client.output.add(data, size);
+    }
 }
 
 static void reply_begin (API_Reply& reply, b8 has_id, i64 id, b8 ok)
 {
-    reply.length = 0;
+    reply.text.clear();
     if (has_id)
     {
         reply_append(reply, "{\"id\":%lld,\"ok\":%s", (long long)id, ok ? "true" : "false");
@@ -1825,13 +1936,14 @@ static void reply_begin (API_Reply& reply, b8 has_id, i64 id, b8 ok)
 
 static void reply_finish (API_Client& client, API_Reply& reply)
 {
-    reply_append(reply, "}\n");
-    client_send(client, reply.text, reply.length);
+    reply_append_bytes(reply, "}\n", 2);
+    client_send(client, reply.text.data, reply.text.length);
 }
 
 static void reply_error (API_Client& client, b8 has_id, i64 id, const char* code, const char* message)
 {
     API_Reply reply = {};
+    defer { reply.text.release(); };
     reply_begin(reply, has_id, id, false);
     reply_string(reply, "error", code);
     reply_string(reply, "message", message);
@@ -2394,8 +2506,12 @@ static PUPPETXR_Result command_get_room (const JsonValue&, API_Reply& reply, API
 
 static PUPPETXR_Result command_set_room (const JsonValue& request, API_Reply&, API_Client&)
 {
-    char room[SIM_MAX_NAME] = {};
-    json_find_string(request, "room", room, nullptr, sizeof(room));
+    char            room[SIM_MAX_NAME] = {};
+    const JsonValue value              = json_find(request, "room");
+    if (json_is_valid(value) && !json_as_string(value, room, nullptr, sizeof(room)))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
     return api_set_room(room);
 }
 
@@ -2546,9 +2662,9 @@ static PUPPETXR_Result command_get_gesture (const JsonValue& request, API_Reply&
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    // The file as it was loaded, a JSON object
+    // Compact onto one line so multi-line files never split the line-delimited protocol
     reply_key(reply, "gesture");
-    reply_append(reply, "%s", json);
+    reply_compact_json(reply, json);
     return PUPPETXR_SUCCESS;
 }
 
@@ -2568,7 +2684,9 @@ static void reply_gesture_events (API_Reply& reply, u32 id)
     reply_append(reply, "[");
     for (u32 i = 0; i < count && i < SIM_MAX_GESTURE_EVENTS; i++)
     {
-        reply_append(reply, "%s{\"name\":\"%s\",\"frame\":%llu,\"time_ns\":%lld}", i ? "," : "", events[i].name, (unsigned long long)events[i].frame, (long long)events[i].time_ns);
+        reply_append(reply, "%s{\"name\":", i ? "," : "");
+        reply_json_string(reply, events[i].name);
+        reply_append(reply, ",\"frame\":%llu,\"time_ns\":%lld}", (unsigned long long)events[i].frame, (long long)events[i].time_ns);
     }
     reply_append(reply, "]");
 }
@@ -2589,7 +2707,14 @@ static PUPPETXR_Result command_play_gesture (const JsonValue& request, API_Reply
         cstr_copy(client.message, sizeof(client.message), "play_gesture needs a name or a gesture, and params as an object");
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    json_find_string(request, "hand", hand, nullptr, sizeof(hand));
+    const JsonValue hand_value = json_find(request, "hand");
+    if (json_is_valid(hand_value))
+    {
+        if (!json_as_string(hand_value, hand, nullptr, sizeof(hand)) || !(cstr_equal(hand, "left") || cstr_equal(hand, "right")))
+        {
+            return PUPPETXR_ERROR_INVALID_ARGUMENT;
+        }
+    }
     const PUPPETXR_Device device = cstr_equal(hand, "left") ? PUPPETXR_DEVICE_LEFT_HAND : cstr_equal(hand, "right") ? PUPPETXR_DEVICE_RIGHT_HAND : PUPPETXR_DEVICE_HEAD;
     u32                   id     = 0;
     const PUPPETXR_Result result = api_play_gesture(named ? name : json.data, device, params.length ? params.data : nullptr, &id, client.message, sizeof(client.message));
@@ -2780,18 +2905,25 @@ static PUPPETXR_Result command_point_hand (const JsonValue& request, API_Reply&,
     }
     f32 ahead    = 0.0f;
     f32 distance = SIM_POINT_DISTANCE;
-    if (json_find_float(request, "ahead", ahead) && !(ahead >= 0.0f && ahead <= 10.0f))
+    const JsonValue ahead_value    = json_find(request, "ahead");
+    const JsonValue distance_value = json_find(request, "distance");
+    const JsonValue pitch_value    = json_find(request, "grip_pitch");
+    if (json_is_valid(ahead_value) && (!json_as_float(ahead_value, ahead) || !(ahead >= 0.0f && ahead <= 10.0f)))
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    if (json_find_float(request, "distance", distance, SIM_POINT_DISTANCE) && !(distance > 0.0f && distance <= SIM_MAX_POINT_DISTANCE))
+    if (json_is_valid(distance_value) && (!json_as_float(distance_value, distance) || !(distance > 0.0f && distance <= SIM_MAX_POINT_DISTANCE)))
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
     const u32 view = cstr_equal(eye, "left") ? 0 : 1;
-    if (!json_find_float(request, "grip_pitch", pitch))
+    if (!json_is_valid(pitch_value))
     {
         return aim_hand(device, view, u, v, distance, ahead);
+    }
+    if (!json_as_float(pitch_value, pitch) || !zm::is_finite(pitch))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
     // The ray's origin moved back along its +Z puts the hand that far ahead of the eye on the ray
     const Pose          pitched       = { .position = {}, .orientation = zm::quat_from_axis_angle({ 1.0f, 0.0f, 0.0f }, pitch * zm::DEG_TO_RAD) };
@@ -2902,34 +3034,37 @@ static PUPPETXR_Result command_wait_frames (const JsonValue& request, API_Reply&
 
 static PUPPETXR_Result command_pause (const JsonValue&, API_Reply&, API_Client&)
 {
-    g_server.paused = true;
-    g_server.steps  = 0;
+    g_server.paused     = true;
+    g_server.step_until = oxr_get_sim() ? sim_frame_index(oxr_get_sim()) : 0;
     return PUPPETXR_SUCCESS;
 }
 
 static PUPPETXR_Result command_resume (const JsonValue&, API_Reply&, API_Client&)
 {
-    g_server.paused = false;
-    g_server.steps  = 0;
+    g_server.paused     = false;
+    g_server.step_until = 0;
     return PUPPETXR_SUCCESS;
 }
 
 // Pauses after that many frames and replies once they ran
 static PUPPETXR_Result command_step (const JsonValue& request, API_Reply&, API_Client& client)
 {
-    u32 frames = 0;
-    if (!oxr_get_sim())
+    const SIM_Sim* sim = oxr_get_sim();
+    if (!sim)
     {
         return PUPPETXR_ERROR_NO_INSTANCE;
     }
+    u32 frames = 0;
     if (!json_find_uint(request, "frames", frames) || frames == 0)
     {
         return PUPPETXR_ERROR_INVALID_ARGUMENT;
     }
-    g_server.paused   = true;
-    g_server.steps   += frames;
-    client.waiting    = true;
-    client.wait_frame = sim_frame_index(oxr_get_sim()) + g_server.steps;
+    const u64 current   = sim_frame_index(sim);
+    const u64 base      = g_server.paused && g_server.step_until > current ? g_server.step_until : current;
+    g_server.paused     = true;
+    g_server.step_until = base + frames;
+    client.waiting      = true;
+    client.wait_frame   = g_server.step_until;
     return PUPPETXR_SUCCESS;
 }
 
@@ -2948,7 +3083,9 @@ static PUPPETXR_Result command_get_anchors (const JsonValue&, API_Reply& reply, 
     for (u32 i = 0; i < count && i < API_MAX_LISTED_ANCHORS; i++)
     {
         const PUPPETXR_Anchor& anchor = anchors[i];
-        reply_append(reply, "%s{\"uuid\":\"%s\",\"room\":\"%s\",\"cloud\":%s,\"owner\":%llu,\"position\":[%.9g,%.9g,%.9g],\"orientation\":[%.9g,%.9g,%.9g,%.9g]}", i ? "," : "", anchor.uuid, anchor.room, anchor.cloud ? "true" : "false", (unsigned long long)anchor.owner,
+        reply_append(reply, "%s{\"uuid\":\"%s\",\"room\":", i ? "," : "", anchor.uuid);
+        reply_json_string(reply, anchor.room);
+        reply_append(reply, ",\"cloud\":%s,\"owner\":%llu,\"position\":[%.9g,%.9g,%.9g],\"orientation\":[%.9g,%.9g,%.9g,%.9g]}", anchor.cloud ? "true" : "false", (unsigned long long)anchor.owner,
                      (f64)anchor.pose.position[0], (f64)anchor.pose.position[1], (f64)anchor.pose.position[2], (f64)anchor.pose.orientation[0], (f64)anchor.pose.orientation[1], (f64)anchor.pose.orientation[2], (f64)anchor.pose.orientation[3]);
     }
     reply_append(reply, "]");
@@ -2965,12 +3102,23 @@ static PUPPETXR_Result command_wipe_anchors (const JsonValue& request, API_Reply
 static PUPPETXR_Result command_set_anchor_fault (const JsonValue& request, API_Reply&, API_Client&)
 {
     static const char* const ops[] = { "save", "erase", "load", "share" };
-    char op[16]   = {};
-    i32  result   = 0;
-    u32  count    = 1;
-    json_find_string(request, "op", op, nullptr, sizeof(op));
-    json_find_int(request, "result", result);
-    json_find_uint(request, "count", count, count);
+    char            op[16]         = {};
+    i32             result         = 0;
+    u32             count          = 1;
+    const JsonValue count_value    = json_find(request, "count");
+    const JsonValue result_value   = json_find(request, "result");
+    if (!json_find_string(request, "op", op, nullptr, sizeof(op)))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    if (json_is_valid(count_value) && !json_as_uint(count_value, count))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    if ((count > 0 || json_is_valid(result_value)) && !json_as_int(result_value, result))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
     for (u32 i = 0; i < ARRAY_SIZE(ops); i++)
     {
         if (cstr_equal(op, ops[i]))
@@ -2984,12 +3132,23 @@ static PUPPETXR_Result command_set_anchor_fault (const JsonValue& request, API_R
 static PUPPETXR_Result command_set_frame_fault (const JsonValue& request, API_Reply&, API_Client&)
 {
     static const char* const ops[] = { "wait", "begin", "locate", "end" };
-    char op[16]   = {};
-    i32  result   = 0;
-    u32  count    = 1;
-    json_find_string(request, "op", op, nullptr, sizeof(op));
-    json_find_int(request, "result", result);
-    json_find_uint(request, "count", count, count);
+    char            op[16]         = {};
+    i32             result         = 0;
+    u32             count          = 1;
+    const JsonValue count_value    = json_find(request, "count");
+    const JsonValue result_value   = json_find(request, "result");
+    if (!json_find_string(request, "op", op, nullptr, sizeof(op)))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    if (json_is_valid(count_value) && !json_as_uint(count_value, count))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
+    if ((count > 0 || json_is_valid(result_value)) && !json_as_int(result_value, result))
+    {
+        return PUPPETXR_ERROR_INVALID_ARGUMENT;
+    }
     for (u32 i = 0; i < ARRAY_SIZE(ops); i++)
     {
         if (cstr_equal(op, ops[i]))
@@ -3202,12 +3361,13 @@ static void handle_hello (API_Client& client, const JsonValue& request, b8 has_i
         char message[128];
         cstr_format(message, sizeof(message), "simulator is %s, client is %s; both must be the same version", version, wanted);
         reply_error(client, has_id, id, "version", message);
-        client.closing = true;
+        client_mark_closing(client);
         return;
     }
     client.greeted     = true;
     g_server.connected = true;
     API_Reply reply = {};
+    defer { reply.text.release(); };
     reply_begin(reply, has_id, id, true);
     reply_string(reply, "version", version);
     reply_u64(reply, "pid", os_process_id());
@@ -3224,6 +3384,11 @@ static void handle_line (API_Client& client, const char* line)
     if (!json_is_object(request))
     {
         reply_error(client, false, 0, "bad_request", "expected one JSON object per line");
+        // Drop non-JSON peers before hello so cross-origin HTTP requests cannot smuggle JSON in their body
+        if (!client.greeted)
+        {
+            client_mark_closing(client);
+        }
         return;
     }
     i32       id32   = 0;
@@ -3248,6 +3413,7 @@ static void handle_line (API_Client& client, const char* line)
             continue;
         }
         API_Reply reply = {};
+        defer { reply.text.release(); };
         reply_begin(reply, has_id, id, true);
         const PUPPETXR_Result result = command.run(request, reply, client);
         if (result != PUPPETXR_SUCCESS)
@@ -3257,7 +3423,8 @@ static void handle_line (API_Client& client, const char* line)
         }
         else if (client.waiting)
         {
-            client.wait_id = has_id ? id : -1;
+            client.wait_has_id = has_id;
+            client.wait_id     = id;
         }
         else
         {
@@ -3289,13 +3456,15 @@ static void client_close (API_Client& client)
 
 static void client_poll (API_Client& client)
 {
-    while (client.output.length > 0 && !client.closing)
+    while (client.output.length > 0)
     {
         usize                 sent   = 0;
         const OS_SocketResult result = os_socket_send(client.socket, client.output.data, client.output.length, sent);
         if (result == OS_SocketResult::Closed)
         {
-            client.closing = true;
+            client.output.length = 0;
+            client_mark_closing(client);
+            break;
         }
         if (result != OS_SocketResult::Ok || sent == 0)
         {
@@ -3306,7 +3475,7 @@ static void client_poll (API_Client& client)
     }
     if (client.closing)
     {
-        if (client.output.length == 0 || !os_socket_wait(client.socket, 0, true))
+        if (client.output.length == 0 || (client.closing_ns != 0 && os_monotonic_ns() - client.closing_ns >= API_END_FRAME_WAIT_NS))
         {
             client_close(client);
         }
@@ -3332,7 +3501,8 @@ static void client_poll (API_Client& client)
         client.waiting    = false;
         client.reached_ns = 0;
         API_Reply reply = {};
-        reply_begin(reply, client.wait_id >= 0, client.wait_id, true);
+        defer { reply.text.release(); };
+        reply_begin(reply, client.wait_has_id, client.wait_id, true);
         reply_u64(reply, "frame", sim_frame_index(sim));
         if (client.reply_gesture != 0)
         {
@@ -3361,7 +3531,7 @@ static void client_poll (API_Client& client)
         if (client.input_length == sizeof(client.input) - 1 && !find_newline(client.input, client.input_length))
         {
             reply_error(client, false, 0, "bad_request", "line too long");
-            client.closing = true;
+            client_mark_closing(client);
         }
     }
 
@@ -3416,9 +3586,15 @@ static void server_poll (b8 frame)
     {
         return;
     }
+    const u64 generation = g_server_generation;
     server_accept_and_poll();
-    while (frame && g_server.running && g_server.paused && g_server.steps == 0)
+    while (frame && g_server.running && g_server_generation == generation && g_server.paused)
     {
+        const SIM_Sim* sim = oxr_get_sim();
+        if (sim && sim_frame_index(sim) < g_server.step_until)
+        {
+            break;
+        }
         b8 any = false;
         for (const API_Client& client : g_server.clients)
         {
@@ -3427,17 +3603,18 @@ static void server_poll (b8 frame)
         if (g_server.connected && !any)
         {
             LOG_INFO("Control server: the last client left, resuming");
-            g_server.paused = false;
+            g_server.paused     = false;
+            g_server.step_until = 0;
             break;
         }
         oxr_unlock();
         os_sleep_ns(1000000);
         oxr_lock();
+        if (!g_server.running || g_server_generation != generation)
+        {
+            return;
+        }
         server_accept_and_poll();
-    }
-    if (frame && g_server.paused && g_server.steps > 0)
-    {
-        g_server.steps--;
     }
 }
 
@@ -3491,20 +3668,22 @@ static void server_start (const SIM_Config& config, const char* application_name
     char version[32];
     version_string(version, sizeof(version));
     API_Reply content = {};
-    content.length = 0;
+    defer { content.text.release(); };
     reply_append(content, "{\"pid\":%u", os_process_id());
     reply_u64(content, "port", os_socket_port(listener));
     reply_string(content, "address", config.control_address);
     reply_string(content, "app", application_name);
     reply_string(content, "version", version);
-    reply_append(content, "}\n");
+    reply_append_bytes(content, "}\n", 2);
 
     char path[OS_MAX_PATH];
     cstr_format(path, sizeof(path), "%s/%u.json", dir, os_process_id());
-    g_server.discovery = os_lock_file_create(path, content.text, content.length);
-    g_server.listener  = listener;
-    g_server.running   = true;
-    g_server.paused    = config.control_paused;
+    g_server.discovery  = os_lock_file_create(path, content.text.data, content.text.length);
+    g_server.listener   = listener;
+    g_server.running    = true;
+    g_server.paused     = config.control_paused;
+    g_server.step_until = config.control_paused && oxr_get_sim() ? sim_frame_index(oxr_get_sim()) : 0;
+    g_server_generation++;
     LOG_INFO("Control server on %s:%u (%s)", config.control_address, (u32)os_socket_port(listener), path);
     if (!cstr_equal(config.control_address, "127.0.0.1"))
     {
@@ -3518,6 +3697,7 @@ static void server_stop ()
     {
         return;
     }
+    g_server_generation++;
     for (API_Client& client : g_server.clients)
     {
         if (client.socket)

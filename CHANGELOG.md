@@ -7,6 +7,9 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- Fixed: the control server closes connections that send non-JSON before `hello` (blocking cross-origin browser requests), flushes error replies before closing, compacts multi-line gesture JSON onto one line, escapes strings in replies, grows reply buffers dynamically instead of truncating at 16 KB, preserves negative request ids across waits, validates optional argument types, avoids `step` deadlocks after a `wait` frame fault, and locks runtime state across the C API.
+- Fixed: `puppetxrctl` supports quoted arguments, unlimited words, and `body`/`face save` in `shell`, reads replies up to 1 MB dynamically, escapes `--json list` output and gesture param keys, rejects malformed fault codes and 4-component gesture points, enforces monotonic send deadlines, and distinguishes disconnects from timeouts.
+- macOS: discovery files use per-user `$TMPDIR` when `$XDG_RUNTIME_DIR` is unset instead of world-writable `/tmp`, and `os_create_directory` rejects an existing regular file.
 - Tracked keyboards (`XR_META_dynamic_object_tracker`) are found by `xrQuerySpacesFB` only, no longer by `xrDiscoverSpacesMETA`, as on Horizon OS. An app that discovers them works here and not on a headset; it now finds none here either.
 - `xrQuerySpacesFB` refuses a `maxResultCount` above `INT32_MAX` (such as `UINT32_MAX`) with `XR_ERROR_VALIDATION_FAILURE`, as Horizon OS does: it reads the count as a signed int. A query that asked for `UINT32_MAX` results worked here and failed on a headset.
 

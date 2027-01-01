@@ -2373,6 +2373,13 @@ struct ApiControlPausedTest : ApiControlTest
     {
         os_set_env("PUPPETXR_CONTROL_PAUSED", "1");
         ApiControlTest::SetUp();
+        // Fail fast when loopback TCP is unavailable instead of hanging in xrWaitFrame's pause loop
+        OS_Socket* listener = os_socket_listen("127.0.0.1", 0);
+        ASSERT_NE(listener, nullptr) << "loopback TCP listener failed";
+        defer { os_socket_close(listener); };
+        OS_Socket* probe = os_socket_connect("127.0.0.1", os_socket_port(listener), 1000);
+        ASSERT_NE(probe, nullptr) << "loopback TCP connect failed";
+        os_socket_close(probe);
     }
 
     void TearDown () override
@@ -2997,4 +3004,419 @@ TEST_F(ApiTest, an_app_without_user_presence_gets_no_presence_events)
         event = { .type = XR_TYPE_EVENT_DATA_BUFFER };
     }
     EXPECT_EQ(count, 0u);
+}
+
+// A browser cross-origin POST (non-JSON before hello) must close the connection before any later
+// lines in the same packet are parsed
+TEST_F(ApiControlTest, non_json_before_hello_closes_the_connection)
+{
+    start();
+    connect();
+    char payload[512];
+    cstr_format(payload, sizeof(payload),
+                "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n\r\n"
+                "{\"id\":1,\"cmd\":\"hello\",\"version\":\"%u.%u.%u\"}\n"
+                "{\"id\":2,\"cmd\":\"set_controller\",\"controller\":\"khr_simple\"}\n",
+                PUPPETXR_BUILD_VERSION_MAJOR, PUPPETXR_BUILD_VERSION_MINOR, PUPPETXR_BUILD_VERSION_PATCH);
+    usize sent = 0;
+    ASSERT_EQ(os_socket_send(client, payload, cstr_length(payload), sent), OS_SocketResult::Ok);
+    ASSERT_EQ(sent, cstr_length(payload));
+
+    char      reply[4096] = {};
+    usize     length      = 0;
+    b8        closed      = false;
+    const u64 begin       = os_monotonic_ns();
+    while (os_monotonic_ns() - begin < 2000000000ull && !closed)
+    {
+        frame();
+        usize received = 0;
+        for (;;)
+        {
+            const OS_SocketResult r = os_socket_receive(client, reply + length, sizeof(reply) - 1 - length, received);
+            if (r == OS_SocketResult::Ok && received > 0)
+            {
+                length += received;
+                continue;
+            }
+            if (r == OS_SocketResult::Closed)
+            {
+                closed = true;
+            }
+            break;
+        }
+    }
+    reply[length] = 0;
+    EXPECT_TRUE(closed) << reply;
+    EXPECT_NE(cstr_find(reply, "\"error\":\"bad_request\""), nullptr) << reply;
+    EXPECT_EQ(cstr_find(reply, "\"ok\":true"), nullptr) << reply;
+    EXPECT_EQ(sim_get_controller(oxr_get_sim()), SIM_Controller::MetaTouchPlus);
+}
+
+// Closing connections (e.g. version mismatch) must flush their error reply and release their slot
+TEST_F(ApiControlTest, closing_connections_flush_error_and_release_slots)
+{
+    start();
+    const u16 port = discovered_port();
+    ASSERT_NE(port, 0u);
+    for (u32 attempt = 0; attempt < 12; attempt++)
+    {
+        OS_Socket* s = os_socket_connect("127.0.0.1", port, 1000);
+        ASSERT_NE(s, nullptr) << "attempt " << attempt;
+        const char* bad  = "{\"id\":1,\"cmd\":\"hello\",\"version\":\"0.0.0-bad\"}\n";
+        usize       sent = 0;
+        ASSERT_EQ(os_socket_send(s, bad, cstr_length(bad), sent), OS_SocketResult::Ok);
+        char      reply[1024] = {};
+        usize     length      = 0;
+        b8        closed      = false;
+        const u64 begin       = os_monotonic_ns();
+        while (os_monotonic_ns() - begin < 2000000000ull && !closed)
+        {
+            frame();
+            usize received = 0;
+            for (;;)
+            {
+                const OS_SocketResult r = os_socket_receive(s, reply + length, sizeof(reply) - 1 - length, received);
+                if (r == OS_SocketResult::Ok && received > 0)
+                {
+                    length += received;
+                    continue;
+                }
+                if (r == OS_SocketResult::Closed)
+                {
+                    closed = true;
+                }
+                break;
+            }
+        }
+        reply[length] = 0;
+        os_socket_close(s);
+        EXPECT_TRUE(closed) << "attempt " << attempt;
+        EXPECT_NE(cstr_find(reply, "\"error\":\"version\""), nullptr) << "attempt " << attempt << ": " << reply;
+    }
+    connect();
+    hello();
+    JsonParser* status = request("{\"id\":2,\"cmd\":\"status\"}");
+    EXPECT_TRUE(reply_ok(status));
+    json_release(status);
+}
+
+// Built-in gestures are multi-line JSON on disk; gesture show must still emit one JSON line and
+// step event names with quotes or backslashes must be escaped in replies
+TEST_F(ApiControlTest, puppetxrctl_shows_built_in_gestures_and_escapes_event_names)
+{
+    start();
+    char target[16];
+    cstr_format(target, sizeof(target), "%u", os_process_id());
+    char output[32768];
+
+    const char* show[] = { "--target", target, "--json", "gesture", "show", "pinch_tap" };
+    ASSERT_EQ(run_ctl(*this, show, 6, output, sizeof(output)), 0) << output;
+    JsonParser* parsed = json_parse_from_string(output);
+    ASSERT_NE(parsed, nullptr) << output;
+    EXPECT_TRUE(reply_ok(parsed)) << output;
+    char format[32] = {};
+    json_find_string(json_find(json_get_root(parsed), "gesture"), "format", format, nullptr, sizeof(format));
+    EXPECT_STREQ(format, "puppetxr-gesture");
+    json_release(parsed);
+
+    const char* shell[] = { "--target", target, "shell" };
+    ASSERT_EQ(run_ctl(*this, shell, 3, output, sizeof(output), "gesture show pinch_tap\nstatus\n"), 0) << output;
+    const char* second = cstr_find(output, "\n");
+    ASSERT_NE(second, nullptr) << output;
+    EXPECT_NE(cstr_find(second + 1, "\"ok\":true"), nullptr) << output;
+
+    sim_set_hand_source(oxr_get_sim(), SIM_Device::RightHand, SIM_HandSource::Hand);
+    char escaped_path[OS_MAX_PATH];
+    api_path(escaped_path, sizeof(escaped_path), "puppetxr_api_escaped_event.json");
+    const char* gesture = R"({"format":"puppetxr-gesture","version":1,"steps":[{"shape":"fist","duration":0.05,"event":"say \"hi\"\\now"}]})";
+    ASSERT_TRUE(os_write_file(escaped_path, gesture, cstr_length(gesture)));
+    const char* play[] = { "--target", target, "--json", "gesture", "play", escaped_path, "right" };
+    ASSERT_EQ(run_ctl(*this, play, 7, output, sizeof(output)), 0) << output;
+    const char* play_at = cstr_find(output, "\"play\":");
+    ASSERT_NE(play_at, nullptr) << output;
+    char id[16];
+    cstr_format(id, sizeof(id), "%u", (u32)strtoul(play_at + 7, nullptr, 10));
+    const char* wait[] = { "--target", target, "--json", "gesture", "wait", id };
+    ASSERT_EQ(run_ctl(*this, wait, 6, output, sizeof(output)), 0) << output;
+    JsonParser* waited = json_parse_from_string(output);
+    ASSERT_NE(waited, nullptr) << output;
+    EXPECT_TRUE(reply_ok(waited)) << output;
+    char event_name[64] = {};
+    json_find_string(json_at(json_find(json_get_root(waited), "events"), 0), "name", event_name, nullptr, sizeof(event_name));
+    EXPECT_STREQ(event_name, "say \"hi\"\\now");
+    json_release(waited);
+    os_delete_file(escaped_path);
+}
+
+// Replies exceeding 16 KB (all 84 body joints, fully customized body JSON, >64 KB gestures) must
+// never be truncated
+TEST_F(ApiControlTest, large_replies_are_not_truncated)
+{
+    start();
+    sim_set_device_pose(oxr_get_sim(), SIM_Device::Head, { { -1.2345678e10f, 1.7512345f, -3.4567891e10f }, zm::quat_from_axis_angle({ -0.26726124f, -0.53452248f, -0.80178373f }, 0.0001234567f) });
+    SIM_BodyState body = sim_get_body(oxr_get_sim());
+    for (u32 j = 0; j < SIM_BODY_JOINT_COUNT; j++)
+    {
+        const f32 angle     = 0.0001234567f + (f32)j * 0.0000137f;
+        body.rotations[j]   = zm::quat_from_axis_angle({ -0.26726124f, -0.53452248f, -0.80178373f }, angle);
+        body.bone_scales[j] = 1.0123456f + (f32)(j % 7) * 0.0317123f;
+        body.tracked[j]     = false;
+        body.confidences[j] = 0.000012345678f + (f32)(j % 5) * 0.00000137f;
+    }
+    sim_set_body(oxr_get_sim(), body);
+
+    u32         body_len = 0;
+    Array<char> body_buf = {};
+    defer { body_buf.release(); };
+    body_buf.resize(32768);
+    ASSERT_EQ(api.get_body(body_buf.data, (u32)body_buf.length, &body_len), PUPPETXR_SUCCESS);
+    EXPECT_GT(body_len, 12288u);
+
+    char target[16];
+    cstr_format(target, sizeof(target), "%u", os_process_id());
+    Array<char> output = {};
+    defer { output.release(); };
+    output.resize(131072);
+
+    const char* joints_cmd[] = { "--target", target, "--json", "body" };
+    ASSERT_EQ(run_ctl(*this, joints_cmd, 4, output.data, output.length), 0) << output.data;
+    EXPECT_GT(cstr_length(output.data), 16384u);
+    JsonParser* joints_json = json_parse_from_string(output.data);
+    ASSERT_NE(joints_json, nullptr);
+    EXPECT_TRUE(reply_ok(joints_json));
+    EXPECT_EQ(json_length(json_find(json_get_root(joints_json), "joints")), (u32)SIM_BODY_JOINT_COUNT);
+    json_release(joints_json);
+
+    const char* body_cmd[] = { "--target", target, "--json", "body", "get" };
+    ASSERT_EQ(run_ctl(*this, body_cmd, 5, output.data, output.length), 0) << output.data;
+    JsonParser* body_json = json_parse_from_string(output.data);
+    ASSERT_NE(body_json, nullptr);
+    EXPECT_TRUE(reply_ok(body_json));
+    json_release(body_json);
+
+    // Round-trip the >12 KB body through body save and body load
+    char body_file[OS_MAX_PATH];
+    api_path(body_file, sizeof(body_file), "puppetxr_api_big_body.json");
+    const char* save_cmd[] = { "--target", target, "body", "save", body_file };
+    ASSERT_EQ(run_ctl(*this, save_cmd, 5, output.data, output.length), 0) << output.data;
+    ASSERT_EQ(api.reset_body(), PUPPETXR_SUCCESS);
+    const char* load_cmd[] = { "--target", target, "body", "load", body_file };
+    ASSERT_EQ(run_ctl(*this, load_cmd, 5, output.data, output.length), 0) << output.data;
+    EXPECT_FALSE(sim_get_body(oxr_get_sim()).tracked[0]);
+    os_delete_file(body_file);
+
+    // A loaded gesture over 70 KB (past the old 16 KB server and 64 KB CLI limits) returned by gesture show
+    Array<char> big = {};
+    defer { big.release(); };
+    const char* prefix = "{\"format\":\"puppetxr-gesture\",\"version\":1,\"description\":\"";
+    big.add(prefix, cstr_length(prefix));
+    for (u32 i = 0; i < 70000; i++)
+    {
+        big.add('a');
+    }
+    const char* suffix = "\",\"steps\":[{\"wait\":0.1}]}";
+    big.add(suffix, cstr_length(suffix));
+    char big_path[OS_MAX_PATH];
+    api_path(big_path, sizeof(big_path), "puppetxr_api_big_gesture.json");
+    ASSERT_TRUE(os_write_file(big_path, big.data, big.length));
+    const char* load[] = { "--target", target, "gesture", "load", big_path };
+    ASSERT_EQ(run_ctl(*this, load, 5, output.data, output.length), 0) << output.data;
+    const char* show[] = { "--target", target, "--json", "gesture", "show", "puppetxr_api_big_gesture" };
+    ASSERT_EQ(run_ctl(*this, show, 6, output.data, output.length), 0) << output.data;
+    EXPECT_GT(cstr_length(output.data), 70000u);
+    JsonParser* big_json = json_parse_from_string(output.data);
+    ASSERT_NE(big_json, nullptr);
+    EXPECT_TRUE(reply_ok(big_json));
+    json_release(big_json);
+    os_delete_file(big_path);
+}
+
+// puppetxrctl shell must support quoted arguments with spaces and >16 words, list --json must
+// escape app names, and server commands must reject malformed optional fields
+TEST_F(ApiControlTest, puppetxrctl_shell_handles_quotes_and_rejects_bad_arguments)
+{
+    start();
+    char target[16];
+    cstr_format(target, sizeof(target), "%u", os_process_id());
+    char        output[16384];
+    char        saved_body[OS_MAX_PATH];
+    api_path(saved_body, sizeof(saved_body), "puppetxr_api_shell_body.json");
+    os_delete_file(saved_body);
+    char script[1024];
+    cstr_format(script, sizeof(script),
+                "prop add qr \"hello world\" 0 1 -1\n"
+                "body set '{\"height\": 1.85}'\n"
+                "body save \"%s\"\n"
+                "gesture play pinch_tap right target=\"head + forward * 0.4\"\n",
+                saved_body);
+    const char* shell[] = { "--target", target, "shell" };
+    ASSERT_EQ(run_ctl(*this, shell, 3, output, sizeof(output), script), 0) << output;
+
+    PUPPETXR_Prop props[4] = { { .struct_size = sizeof(PUPPETXR_Prop) } };
+    u32           count    = 0;
+    ASSERT_EQ(api.get_props(props, 4, &count), PUPPETXR_SUCCESS);
+    ASSERT_EQ(count, 1u);
+    EXPECT_STREQ(props[0].text, "hello world");
+    EXPECT_FLOAT_EQ(sim_get_body(oxr_get_sim()).height, 1.85f);
+    EXPECT_TRUE(os_file_exists(saved_body));
+    os_delete_file(saved_body);
+
+    // >16 words in shell must not truncate to 16 words, and unclosed quotes must report usage
+    const char* shell_edge =
+        "vkb type w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18\n"
+        "prop add qr \"unclosed 0 1 -1\n";
+    EXPECT_EQ(run_ctl(*this, shell, 3, output, sizeof(output), shell_edge), 1) << output;
+    const char* second_line = cstr_find(output, "\n");
+    ASSERT_NE(second_line, nullptr) << output;
+    EXPECT_NE(cstr_find(output, "\"error\":\"not_available\""), nullptr) << output;
+    EXPECT_NE(cstr_find(second_line + 1, "\"error\":\"usage\""), nullptr) << output;
+
+    // Extra comma component in gesture play param must not silently truncate to 3 floats
+    const char* bad_param[] = { "--target", target, "gesture", "play", "pinch_tap", "right", "target=1,2,3,4" };
+    EXPECT_NE(run_ctl(*this, bad_param, 7, output, sizeof(output)), 0) << output;
+
+    // Empty fault codes must be usage errors
+    const char* empty_anchor_code[] = { "--target", target, "anchors", "fault", "save", "" };
+    EXPECT_EQ(run_ctl(*this, empty_anchor_code, 6, output, sizeof(output)), 2) << output;
+    const char* empty_frame_code[]  = { "--target", target, "frame", "fault", "wait", "" };
+    EXPECT_EQ(run_ctl(*this, empty_frame_code, 6, output, sizeof(output)), 2) << output;
+
+    // Invalid optional/typed arguments in raw requests must fail instead of falling back, and
+    // negative request IDs must be preserved across waits
+    connect();
+    hello();
+    expect_error("{\"id\":2,\"cmd\":\"set_room\",\"room\":123}", "invalid_argument");
+    expect_error("{\"id\":3,\"cmd\":\"play_gesture\",\"name\":\"fist\",\"hand\":\"rihgt\"}", "invalid_argument");
+    expect_error("{\"id\":4,\"cmd\":\"point_hand\",\"device\":\"right\",\"u\":0.5,\"v\":0.5,\"distance\":\"far\"}", "invalid_argument");
+    expect_error("{\"id\":5,\"cmd\":\"set_anchor_fault\",\"op\":\"save\",\"result\":\"bad\"}", "invalid_argument");
+    expect_error("{\"id\":6,\"cmd\":\"set_frame_fault\",\"op\":\"wait\",\"result\":\"bad\"}", "invalid_argument");
+    JsonParser* neg_wait = request("{\"id\":-7,\"cmd\":\"wait_frames\",\"frames\":1}");
+    ASSERT_TRUE(reply_ok(neg_wait));
+    i32 neg_id = 0;
+    EXPECT_TRUE(json_find_int(json_get_root(neg_wait), "id", neg_id));
+    EXPECT_EQ(neg_id, -7);
+    json_release(neg_wait);
+    os_socket_close(client);
+    client = nullptr;
+    stop();
+
+    // puppetxrctl --json list must escape quotes in applicationName
+    PFN_xrCreateInstance create = nullptr;
+    gipa(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&create);
+    const char*          extensions[] = { XR_MND_HEADLESS_EXTENSION_NAME };
+    XrInstanceCreateInfo info         = { .type = XR_TYPE_INSTANCE_CREATE_INFO, .applicationInfo = { .apiVersion = XR_API_VERSION_1_1 }, .enabledExtensionCount = 1, .enabledExtensionNames = extensions };
+    cstr_copy(info.applicationInfo.applicationName, sizeof(info.applicationInfo.applicationName), "app\"quoted\\name");
+    ASSERT_EQ(create(&info, &instance), XR_SUCCESS);
+    const char* list_args[] = { "--json", "list" };
+    const char* argv[]      = { PUPPETXR_CTL_PATH, list_args[0], list_args[1], nullptr };
+    char        list_out[OS_MAX_PATH];
+    char        list_name[64];
+    cstr_format(list_name, sizeof(list_name), "puppetxrctl_list_%u.txt", os_process_id());
+    api_path(list_out, sizeof(list_out), list_name);
+    OS_Process* process = os_process_spawn(argv, nullptr, list_out);
+    ASSERT_NE(process, nullptr);
+    i32 exit_code = -1;
+    ASSERT_TRUE(os_process_wait(process, 5000, exit_code));
+    os_process_release(process);
+    EXPECT_EQ(exit_code, 0);
+    u8*   data = nullptr;
+    usize size = 0;
+    ASSERT_TRUE(os_read_file(list_out, &data, &size));
+    const usize copied = size < sizeof(output) - 1 ? size : sizeof(output) - 1;
+    memory_copy(output, data, copied);
+    output[copied] = 0;
+    os_memory_release(data);
+    os_delete_file(list_out);
+    JsonParser* list_json = json_parse_from_string(output);
+    ASSERT_NE(list_json, nullptr) << output;
+    EXPECT_TRUE(json_is_array(json_get_root(list_json))) << output;
+    json_release(list_json);
+}
+
+namespace
+{
+struct FaultStepDriver
+{
+    u16 port;
+    b8  step_ok;
+    u64 step_frame;
+};
+} // namespace
+
+static i32 fault_step_driver (void* user) // NOLINT(misc-const-correctness): OS_ThreadFunction
+{
+    FaultStepDriver& driver = *(FaultStepDriver*)user;
+    OS_Socket*       socket = os_socket_connect("127.0.0.1", driver.port, 1000);
+    if (!socket)
+    {
+        return 1;
+    }
+    defer { os_socket_close(socket); };
+    char reply[1024];
+    char hello[128];
+    cstr_format(hello, sizeof(hello), "{\"cmd\":\"hello\",\"version\":\"%u.%u.%u\"}\n", PUPPETXR_BUILD_VERSION_MAJOR, PUPPETXR_BUILD_VERSION_MINOR, PUPPETXR_BUILD_VERSION_PATCH);
+    if (!agent_line(socket, hello, reply, sizeof(reply)))
+    {
+        return 2;
+    }
+    if (!agent_line(socket, "{\"cmd\":\"set_frame_fault\",\"op\":\"wait\",\"result\":-2,\"count\":1}\n", reply, sizeof(reply)))
+    {
+        return 3;
+    }
+    usize       sent = 0;
+    const char* step = "{\"cmd\":\"step\",\"frames\":1}\n";
+    if (os_socket_send(socket, step, cstr_length(step), sent) != OS_SocketResult::Ok)
+    {
+        return 4;
+    }
+    usize     length = 0;
+    const u64 start  = os_monotonic_ns();
+    while (os_monotonic_ns() - start < 2000000000ull)
+    {
+        usize received = 0;
+        while (os_socket_receive(socket, reply + length, sizeof(reply) - 1 - length, received) == OS_SocketResult::Ok && received > 0)
+        {
+            length += received;
+        }
+        if (length > 0 && reply[length - 1] == '\n')
+        {
+            reply[length] = 0;
+            JsonParser* parser = json_parse_from_string(reply);
+            if (parser)
+            {
+                u32 frame_u32 = 0;
+                json_find_bool(json_get_root(parser), "ok", driver.step_ok);
+                json_find_uint(json_get_root(parser), "frame", frame_u32);
+                driver.step_frame = frame_u32;
+                json_release(parser);
+            }
+            break;
+        }
+        os_sleep_ns(5000000ull);
+    }
+    // Always resume so a failing test never hangs the main thread
+    const char* resume = "{\"cmd\":\"resume\"}\n";
+    os_socket_send(socket, resume, cstr_length(resume), sent);
+    os_sleep_ns(50000000ull);
+    return driver.step_ok ? 0 : 5;
+}
+
+// A wait frame fault returns without advancing a frame, so a pending step must not lose its
+// frame budget and deadlock the paused simulator
+TEST_F(ApiControlPausedTest, step_does_not_deadlock_on_a_wait_frame_fault)
+{
+    start();
+    const u64       first  = sim_frame_index(oxr_get_sim());
+    FaultStepDriver driver = { .port = discovered_port() };
+    ASSERT_NE(driver.port, 0u);
+    OS_Thread* thread = os_thread_create("fault_step", fault_step_driver, &driver);
+    ASSERT_NE(thread, nullptr);
+
+    XrFrameState state = { .type = XR_TYPE_FRAME_STATE };
+    EXPECT_EQ(wait_frame(session, nullptr, &state), XR_ERROR_RUNTIME_FAILURE);
+    frame();
+    frame();
+    EXPECT_EQ(os_thread_join(thread), 0);
+    EXPECT_TRUE(driver.step_ok);
+    EXPECT_EQ(driver.step_frame, first + 1);
 }
