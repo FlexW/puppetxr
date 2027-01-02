@@ -68,7 +68,7 @@ Loading a model:
 What `w_pack_model` reads, all else refused with `LOG_ERROR` naming it:
 
 - `.glb`, and `.gltf` whose buffers and images are data URIs (base64) or files relative to it
-  (percent-decoded; no scheme, no absolute path).
+  (percent-decoded; no scheme, no absolute path, no `..` segments).
 - The default scene (`scene`, else scene 0, else the nodes no node names as a child), every node's
   `matrix` or TRS applied, a mesh under two nodes placed twice. Nesting deeper than 32 or a cycle
   is refused.

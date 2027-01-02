@@ -13,6 +13,8 @@ config start with **Breaking:**.
 - Metal: projected passthrough no longer loses its depth mask, and with it the room, when a textured layer was drawn before it in the same pass.
 - Vulkan: an app enabling more than 64 instance or device extensions through `xrCreateVulkanInstanceKHR` or `xrCreateVulkanDeviceKHR` no longer has the rest dropped. `xrCreateSession` refuses a `queueIndex` past the queues of its family, or past the queues the device was created with when `xrCreateVulkanDeviceKHR` made it, with `XR_ERROR_VALIDATION_FAILURE`. The mirror window no longer races the swapchain image's acquire.
 - Fixed: `xrGetSpaceBoundary2DFB` on a tracked prop space (such as a tracked keyboard) returns the prop's 2D boundary instead of indexing the room's entity table (which crashed when `room` was `none`).
+- Fixed: BVH construction caps tree depth to the traversal stack bound and clamps degenerate centroid bins, preventing stack buffer overflows on deep staircase meshes.
+- Fixed: external `.gltf` URIs reject `..` path traversal segments (including JSON and percent-encoded forms).
 
 ## 0.3.0 - 2026-12-22
 
