@@ -68,16 +68,17 @@ Agents working on this repository: read `AGENTS.md`.
 | Arch Linux | AUR: [`puppetxr`](https://aur.archlinux.org/packages/puppetxr) (release, built from source), [`puppetxr-bin`](https://aur.archlinux.org/packages/puppetxr-bin) (release binaries), [`puppetxr-git`](https://aur.archlinux.org/packages/puppetxr-git) (latest `main`) |
 | Other Linux (x86_64, glibc 2.28+: Debian 10+, Ubuntu 18.10+, RHEL 8+, SteamOS) | `puppetxr-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/FlexW/puppetxr/releases/latest); unpack anywhere |
 | Windows (x64) | `puppetxr-<version>-windows-x64.zip` from the [latest release](https://github.com/FlexW/puppetxr/releases/latest); unpack anywhere |
+| macOS 14+ (arm64) | Homebrew: `brew install flexw/puppetxr/puppetxr` ([tap](https://github.com/FlexW/homebrew-puppetxr), bottles built from the release's source) |
 | macOS 11+ (arm64, x86_64) | `puppetxr-<version>-macos-universal.tar.gz` from the [latest release](https://github.com/FlexW/puppetxr/releases/latest); unpack, then `xattr -dr com.apple.quarantine <folder>` |
 
 Run an app with it: `XR_RUNTIME_JSON=<prefix>/share/openxr/1/puppetxr.json <your openxr app>`
-(`<prefix>` is `/usr` for the AUR packages, the unpacked folder otherwise). To make it the
+(`<prefix>` is `/usr` for the AUR packages, `$(brew --prefix)/opt/puppetxr` for Homebrew, the unpacked folder otherwise). To make it the
 default runtime for every app:
 
 - Linux: `ln -sf <prefix>/share/openxr/1/puppetxr.json ~/.config/openxr/1/active_runtime.json`
 - Windows: `powershell -ExecutionPolicy Bypass -File install-runtime.ps1` in the unpacked folder,
   from an administrator prompt; `-Uninstall` restores the previous runtime
-- macOS: `ln -sf <folder>/share/openxr/1/puppetxr.json /usr/local/share/openxr/1/active_runtime.json`;
+- macOS: `ln -sf <prefix>/share/openxr/1/puppetxr.json /usr/local/share/openxr/1/active_runtime.json`;
   Vulkan apps also need `brew install vulkan-loader mesa` (KosmicKrisp; on Intel Macs and
   before macOS 26 `molten-vk` instead of `mesa`) unless they ship their own
 

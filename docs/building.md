@@ -412,6 +412,15 @@ left alone, so it can be run again after a failure. `puppetxr-git` takes its ver
 when it is built and needs no update; a change of dependencies, build options or installed files is
 edited by hand in the packages, `puppetxr-git` included.
 
+The Homebrew tap <https://github.com/FlexW/homebrew-puppetxr> holds the formula `puppetxr`, built from
+`puppetxr-X.Y.Z-src.tar.gz` like the release (`PUPPETXR_DIST`, arm64) without tests or apps. Its
+bottles are for arm64 on macOS 15 and 26, in the tap's GitHub Packages; a bottle serves later macOS
+versions too, and macOS 14 builds from source, as GitHub has no macOS 14 runners. Once a release is
+published, the tap's `autobump` workflow opens a pull request with the new version within a day;
+its CI builds the bottles, and running the tap's `brew pr-pull` workflow with the pull request's
+number publishes them and pushes the formula. A change of dependencies, build options or installed
+files is edited by hand in the formula.
+
 `.github/workflows/release.yml`:
 
 | Job | Runner | Does |

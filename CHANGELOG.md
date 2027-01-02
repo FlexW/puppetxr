@@ -7,6 +7,8 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+- macOS: Homebrew, `brew install flexw/puppetxr/puppetxr`, with bottles for Apple silicon on macOS 15 and later; macOS 14 builds from source.
+
 ## 0.3.1 - 2027-01-02
 
 - Tracked keyboards (`XR_META_dynamic_object_tracker`) are found by `xrQuerySpacesFB` only, no longer by `xrDiscoverSpacesMETA`, as on Horizon OS. An app that discovers them works here and not on a headset; it now finds none here either.
