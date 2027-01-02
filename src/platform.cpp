@@ -73,6 +73,10 @@ struct OS_State
     OS_RawEvent*    queue;            // OS_WINDOW_EVENT_QUEUE entries, a ring
     u32             queue_head;
     u32             queue_count;
+    b8              queue_open;
+#if HAVE_MACOS
+    OS_Atomic32     stop_pending;     // deferred stop_video_posted calls still queued on the main thread
+#endif
 
 #if HAVE_WINDOW_THREAD
     OS_Thread*      window_thread;
@@ -516,6 +520,13 @@ static void stop_video_now (void* user) // NOLINT(misc-const-correctness): OS_Wi
     (void)user;
     video_stop();
 }
+
+static void stop_video_posted (void* user) // NOLINT(misc-const-correctness): OS_WindowThreadFunction
+{
+    (void)user;
+    video_stop();
+    os_atomic_add(&os_state.stop_pending, -1);
+}
 #endif
 
 b8 os_initialize (b8 headless)
@@ -525,10 +536,23 @@ b8 os_initialize (b8 headless)
         return true;
     }
     (void)os_time_ns();
-    os_state.queue       = (OS_RawEvent*)os_memory_alloc(sizeof(OS_RawEvent) * OS_WINDOW_EVENT_QUEUE);
-    os_state.queue_mutex = os_mutex_create();
+#if HAVE_MACOS
+    os_mac_queue_create();
+    if (os_mac_on_main_thread() && os_atomic_load(&os_state.stop_pending) > 0)
+    {
+        os_mac_serve(0);
+    }
+#endif
+    if (!os_state.queue_mutex)
+    {
+        os_state.queue       = (OS_RawEvent*)os_memory_alloc(sizeof(OS_RawEvent) * OS_WINDOW_EVENT_QUEUE);
+        os_state.queue_mutex = os_mutex_create();
+    }
+    os_sys_mutex_lock(os_state.queue_mutex);
     os_state.queue_head  = 0;
     os_state.queue_count = 0;
+    os_state.queue_open  = true;
+    os_sys_mutex_unlock(os_state.queue_mutex);
     const char* requested = os_env("PUPPETXR_VIDEO_DRIVER");
     cstr_copy(os_state.requested_driver, sizeof(os_state.requested_driver), requested ? requested : "");
 
@@ -540,7 +564,6 @@ b8 os_initialize (b8 headless)
     }
 #elif HAVE_MACOS
     // Cocoa starts on the main thread only, which may be busy or blocked on the caller
-    os_mac_queue_create();
     if (!headless)
     {
         VideoInitCall call = {};
@@ -590,15 +613,25 @@ void os_shutdown ()
         }
         else if (!os_mac_run_on_main(stop_video_now, nullptr, OS_MAIN_THREAD_TIMEOUT_MS))
         {
-            os_mac_post_to_main(stop_video_now, nullptr);
+            os_atomic_add(&os_state.stop_pending, 1);
+            if (!os_mac_post_to_main(stop_video_posted, nullptr))
+            {
+                os_atomic_add(&os_state.stop_pending, -1);
+            }
         }
     }
 #endif
-    os_mutex_destroy(os_state.queue_mutex);
-    os_memory_release(os_state.queue);
-    os_state.queue_mutex   = nullptr;
-    os_state.queue         = nullptr;
-    os_state.queue_count   = 0;
+    // Keep the queue and its mutex alive across shutdown: on macOS a deferred stop_video_posted
+    // may still be pending while Cocoa delivers events on the main thread. os_release frees them
+    // once no stop is pending.
+    if (os_state.queue_mutex)
+    {
+        os_sys_mutex_lock(os_state.queue_mutex);
+        os_state.queue_open  = false;
+        os_state.queue_head  = 0;
+        os_state.queue_count = 0;
+        os_sys_mutex_unlock(os_state.queue_mutex);
+    }
     os_state.initialized   = false;
     os_state.headless      = false;
     os_state.pushed_window = 0;
@@ -712,6 +745,28 @@ void os_serve_posted (u64 ns)
 
 void os_release ()
 {
+#if HAVE_MACOS
+    if (os_mac_on_main_thread() && os_atomic_load(&os_state.stop_pending) > 0)
+    {
+        os_mac_serve(0);
+    }
+    const b8 release_queue = !os_state.initialized && os_atomic_load(&os_state.stop_pending) == 0;
+#else
+    const b8 release_queue = !os_state.initialized;
+#endif
+    if (release_queue)
+    {
+        if (os_state.queue_mutex)
+        {
+            os_mutex_destroy(os_state.queue_mutex);
+            os_state.queue_mutex = nullptr;
+        }
+        os_memory_release(os_state.queue);
+        os_state.queue       = nullptr;
+        os_state.queue_head  = 0;
+        os_state.queue_count = 0;
+        os_state.queue_open  = false;
+    }
     if (os_state.log_file)
     {
         os_file_close(os_state.log_file);
@@ -1233,13 +1288,18 @@ void os_set_clipboard_text (OS_Window* window, const char* text)
 }
 
 // Events beyond the queue's capacity are dropped, as os_poll_events drops what does not fit
-static void queue_raw_event (const OS_RawEvent& event)
+static b8 queue_raw_event (const OS_RawEvent& event)
 {
     if (!os_state.queue_mutex)
     {
-        return;
+        return false;
     }
     os_sys_mutex_lock(os_state.queue_mutex);
+    if (!os_state.queue_open)
+    {
+        os_sys_mutex_unlock(os_state.queue_mutex);
+        return false;
+    }
     // While the app polls nothing, mouse moves and the repeats of a held key would fill the queue
     // and push out the key and button events after them; past half of it repeats go and a move
     // after a move becomes one, its motion summed. Not before: the simulator ignores a single jump
@@ -1248,7 +1308,7 @@ static void queue_raw_event (const OS_RawEvent& event)
     if (half_full && event.type == OS_RawEventType::KeyDown && event.repeat)
     {
         os_sys_mutex_unlock(os_state.queue_mutex);
-        return;
+        return true;
     }
     if (half_full && event.type == OS_RawEventType::MouseMotion)
     {
@@ -1261,7 +1321,7 @@ static void queue_raw_event (const OS_RawEvent& event)
             last.dx      = dx;
             last.dy      = dy;
             os_sys_mutex_unlock(os_state.queue_mutex);
-            return;
+            return true;
         }
     }
     if (os_state.queue_count < OS_WINDOW_EVENT_QUEUE)
@@ -1270,6 +1330,7 @@ static void queue_raw_event (const OS_RawEvent& event)
         os_state.queue_count++;
     }
     os_sys_mutex_unlock(os_state.queue_mutex);
+    return true;
 }
 
 void os_queue_event (OS_Window* window, OS_RawEvent event) // NOLINT(misc-const-correctness): callers pass the windows they change
@@ -1297,7 +1358,7 @@ static b8 next_event (OS_RawEvent& out)
         return false;
     }
     os_sys_mutex_lock(os_state.queue_mutex);
-    const b8 any = os_state.queue_count > 0;
+    const b8 any = os_state.queue_open && os_state.queue_count > 0;
     if (any)
     {
         out                 = os_state.queue[os_state.queue_head];
@@ -1316,14 +1377,13 @@ b8 os_has_audio_device_ids ()
 // A synthetic event goes straight into the queue for the next os_poll_queued_events
 b8 os_push_raw_event (OS_Window* window, const OS_RawEvent& event) // NOLINT(misc-const-correctness): callers pass the windows they change
 {
-    if (!window || !os_state.initialized)
+    if (!window)
     {
         return false;
     }
     OS_RawEvent pushed = event;
     pushed.window      = window->id;
-    queue_raw_event(pushed);
-    return true;
+    return queue_raw_event(pushed);
 }
 
 b8 os_push_text (OS_Window* window, const char* utf8) // NOLINT(misc-const-correctness): callers pass the windows they change

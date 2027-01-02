@@ -1134,6 +1134,7 @@ static void metal_cmd_begin_render_pass (R_Device* base_device, R_CmdBufferHandl
         slot->render = [[slot->cmd renderCommandEncoderWithDescriptor:pass_descriptor(device, *pass, *fb, clear)] retain];
     }
     slot->framebuffer   = fb_handle;
+    slot->draw          = {};
     slot->draw.viewport = { 0.0, 0.0, (f64)fb->width, (f64)fb->height, 0.0, 1.0 };
     slot->draw.scissor  = { 0, 0, fb->width, fb->height };
 }
@@ -1159,7 +1160,8 @@ static void metal_cmd_bind_pipeline (R_Device* base_device, R_CmdBufferHandle cm
         ASSERT_MSG(false, "invalid pipeline binding");
         return;
     }
-    slot->draw.pipeline = handle;
+    slot->draw.pipeline       = handle;
+    slot->draw.textures_count = 0;
 }
 
 static void metal_cmd_bind_textures (R_Device* base_device, R_CmdBufferHandle cmd, R_PipelineHandle pipeline_handle, const R_ImageHandle* images, u32 count, R_Filter filter)

@@ -541,7 +541,8 @@ static void submit_frame (R_VkDevice* device, R_VkFrame& frame, VkSemaphore wait
 {
     VK_CHECK(device->vk.vkEndCommandBuffer(frame.cmd));
     frame.recording = false;
-    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    // Present frames clear and blit the acquired swapchain image in the transfer stage before UI draws
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const VkSubmitInfo info = {
         .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount   = wait ? 1u : 0u,
@@ -1921,6 +1922,19 @@ static void vk_cmd_clear_image (R_Device* base_device, R_CmdBufferHandle cmd, R_
     const VkClearColorValue       value = { { color.r, color.g, color.b, color.a } };
     const VkImageSubresourceRange range = { image->aspect, 0, 1, 0, image->layers };
     device->vk.vkCmdClearColorImage(vk_cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
+    // Transfer writes in one command buffer are unordered; order a following blit or clear after this one
+    const VkImageMemoryBarrier barrier = {
+        .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image               = image->image,
+        .subresourceRange    = range,
+    };
+    device->vk.vkCmdPipelineBarrier(vk_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
 static void vk_cmd_blit_image (R_Device* base_device, R_CmdBufferHandle cmd, R_ImageHandle src_handle, u32 src_layer, R_ImageHandle dst_handle, const R_Rect& dst_rect, R_Filter filter)
@@ -2097,6 +2111,11 @@ R_Device* r_vk_create_device (const R_DeviceCreateInfo& create_info)
             r_destroy_device(&device->base);
         }
     };
+    if (!device->queue)
+    {
+        LOG_ERROR("Cannot obtain queue %u from family %u", info.queue_index, info.queue_family_index);
+        return nullptr;
+    }
 
     VkDescriptorSetLayoutBinding bindings[R_MAX_TEXTURES] = {};
     for (u32 i = 0; i < R_MAX_TEXTURES; i++)

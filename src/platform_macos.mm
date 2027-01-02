@@ -209,11 +209,11 @@ b8 os_mac_run_on_main (OS_WindowThreadFunction* function, void* user, u32 timeou
     return true;
 }
 
-void os_mac_post_to_main (OS_WindowThreadFunction* function, void* user)
+b8 os_mac_post_to_main (OS_WindowThreadFunction* function, void* user)
 {
     if (!os_main.created)
     {
-        return;
+        return false;
     }
     pthread_mutex_lock(&os_main.mutex);
     const MainCall* call = queue_main_call(function, user, true);
@@ -222,6 +222,7 @@ void os_mac_post_to_main (OS_WindowThreadFunction* function, void* user)
     {
         wake_main_thread();
     }
+    return call != nullptr;
 }
 
 void os_mac_serve (u64 ns)
@@ -818,7 +819,7 @@ static b8 cocoa_init ()
         {
             [NSApp finishLaunching];
         }
-        // Once per process; it does nothing for windows that are not ours
+        // Removed by cocoa_quit; it does nothing for windows that are not ours
         if (!os_cocoa.monitor)
         {
             const NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged | NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
@@ -831,6 +832,25 @@ static b8 cocoa_init ()
 
 static void cocoa_quit ()
 {
+    @autoreleasepool
+    {
+        if (os_cocoa.monitor)
+        {
+            [NSEvent removeMonitor:os_cocoa.monitor];
+            [os_cocoa.monitor release];
+            os_cocoa.monitor = nil;
+        }
+        if (os_cocoa.hidden_cursor)
+        {
+            [os_cocoa.hidden_cursor release];
+            os_cocoa.hidden_cursor = nil;
+        }
+    }
+}
+
+b8 os_mac_has_monitor ()
+{
+    return os_cocoa.monitor != nil;
 }
 
 static b8 cocoa_create_window (OS_Window* window, const OS_WindowDesc& desc)
@@ -1130,6 +1150,11 @@ const OS_VideoDriver os_cocoa_driver = {
 #else
 
 static b8 no_display ()
+{
+    return false;
+}
+
+b8 os_mac_has_monitor ()
 {
     return false;
 }

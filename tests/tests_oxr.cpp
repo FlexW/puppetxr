@@ -2351,6 +2351,10 @@ TEST_F(OxrVulkanTest, session_needs_requirements_call_and_matching_device)
     info.next = &bad_family;
     EXPECT_EQ(xr.xrCreateSession(instance, &info, &session), XR_ERROR_VALIDATION_FAILURE);
 
+    const XrGraphicsBindingVulkan2KHR bad_queue = { .type = XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR, .instance = vk_instance, .physicalDevice = vk_physical, .device = vk_device, .queueFamilyIndex = queue_family, .queueIndex = 999 };
+    info.next = &bad_queue;
+    EXPECT_EQ(xr.xrCreateSession(instance, &info, &session), XR_ERROR_VALIDATION_FAILURE);
+
     create_vulkan_session();
     ASSERT_NE(session, XR_NULL_HANDLE);
     u32 count = 0;
@@ -2377,17 +2381,42 @@ struct FakeVkDevice
     b8                   portability_subset;
 };
 
-FakeVkDevice fake_vk_devices[4]    = {};
-u32          fake_vk_devices_count = 0;
+FakeVkDevice fake_vk_devices[4]             = {};
+u32          fake_vk_devices_count          = 0;
+u32          fake_vk_instance_ext_count     = 0;
+b8           fake_vk_instance_saw_last      = false;
+u32          fake_vk_device_ext_count       = 0;
+b8           fake_vk_device_saw_last        = false;
+b8           fake_vk_device_saw_portability = false;
 
 VkPhysicalDevice fake_vk_handle (u32 index)
 {
     return (VkPhysicalDevice)&fake_vk_devices[index];
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL fake_vk_create_instance (const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* out_instance)
+VKAPI_ATTR VkResult VKAPI_CALL fake_vk_create_instance (const VkInstanceCreateInfo* info, const VkAllocationCallbacks*, VkInstance* out_instance)
 {
+    fake_vk_instance_ext_count = info ? info->enabledExtensionCount : 0;
+    fake_vk_instance_saw_last  = false;
+    for (u32 i = 0; info && i < info->enabledExtensionCount; i++)
+    {
+        fake_vk_instance_saw_last |= cstr_equal(info->ppEnabledExtensionNames[i], "VK_TEST_instance_ext_69");
+    }
     *out_instance = (VkInstance)fake_vk_devices;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL fake_vk_create_device (VkPhysicalDevice, const VkDeviceCreateInfo* info, const VkAllocationCallbacks*, VkDevice* out_device)
+{
+    fake_vk_device_ext_count       = info ? info->enabledExtensionCount : 0;
+    fake_vk_device_saw_last        = false;
+    fake_vk_device_saw_portability = false;
+    for (u32 i = 0; info && i < info->enabledExtensionCount; i++)
+    {
+        fake_vk_device_saw_last        |= cstr_equal(info->ppEnabledExtensionNames[i], "VK_TEST_device_ext_69");
+        fake_vk_device_saw_portability |= cstr_equal(info->ppEnabledExtensionNames[i], "VK_KHR_portability_subset");
+    }
+    *out_device = (VkDevice)fake_vk_devices;
     return VK_SUCCESS;
 }
 
@@ -2423,6 +2452,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vk_get_instance_proc_addr (VkInsta
     if (cstr_equal(name, "vkCreateInstance"))
     {
         return (PFN_vkVoidFunction)fake_vk_create_instance;
+    }
+    if (cstr_equal(name, "vkCreateDevice"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_create_device;
     }
     if (cstr_equal(name, "vkEnumeratePhysicalDevices"))
     {
@@ -2494,6 +2527,52 @@ TEST_F(OxrVulkanDeviceChoiceTest, a_better_gpu_wins_over_a_conformant_driver)
     const FakeVkDevice discrete   = { .type = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, .portability_subset = true };
     EXPECT_EQ(chosen(llvmpipe, moltenvk), 1u);
     EXPECT_EQ(chosen(integrated, discrete), 1u);
+}
+
+// Engines like Unreal enable more than 64 Vulkan extensions; merging the runtime's required
+// extensions must not truncate the app's list or drop required extensions like portability_subset
+TEST_F(OxrVulkanDeviceChoiceTest, more_than_64_extensions_are_not_truncated)
+{
+    PFN_xrCreateVulkanInstanceKHR create_vk_instance = nullptr;
+    PFN_xrCreateVulkanDeviceKHR   create_vk_device   = nullptr;
+    ASSERT_EQ(gipa(instance, "xrCreateVulkanInstanceKHR", (PFN_xrVoidFunction*)&create_vk_instance), XR_SUCCESS);
+    ASSERT_EQ(gipa(instance, "xrCreateVulkanDeviceKHR", (PFN_xrVoidFunction*)&create_vk_device), XR_SUCCESS);
+
+    char        inst_storage[70][32] = {};
+    const char* inst_exts[70]        = {};
+    char        dev_storage[70][32]  = {};
+    const char* dev_exts[70]         = {};
+    for (u32 i = 0; i < 70; i++)
+    {
+        cstr_format(inst_storage[i], sizeof(inst_storage[i]), "VK_TEST_instance_ext_%u", i);
+        inst_exts[i] = inst_storage[i];
+        cstr_format(dev_storage[i], sizeof(dev_storage[i]), "VK_TEST_device_ext_%u", i);
+        dev_exts[i] = dev_storage[i];
+    }
+
+    const VkInstanceCreateInfo          vk_inst_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 70, .ppEnabledExtensionNames = inst_exts };
+    const XrVulkanInstanceCreateInfoKHR xr_inst_info = { .type = XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR, .systemId = system, .pfnGetInstanceProcAddr = fake_vk_get_instance_proc_addr, .vulkanCreateInfo = &vk_inst_info };
+    VkInstance                          inst_out     = VK_NULL_HANDLE;
+    VkResult                            vk_result    = VK_ERROR_UNKNOWN;
+    ASSERT_EQ(create_vk_instance(instance, &xr_inst_info, &inst_out, &vk_result), XR_SUCCESS);
+    ASSERT_EQ(vk_result, VK_SUCCESS);
+    EXPECT_GE(fake_vk_instance_ext_count, 70u);
+    EXPECT_TRUE(fake_vk_instance_saw_last);
+
+    fake_vk_devices[0]    = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, .portability_subset = true };
+    fake_vk_devices_count = 1;
+    const XrVulkanGraphicsDeviceGetInfoKHR get_info = { .type = XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, .systemId = system, .vulkanInstance = inst_out };
+    VkPhysicalDevice                       phys     = VK_NULL_HANDLE;
+    ASSERT_EQ(get_vk_device(instance, &get_info, &phys), XR_SUCCESS);
+
+    const VkDeviceCreateInfo          vk_dev_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .enabledExtensionCount = 70, .ppEnabledExtensionNames = dev_exts };
+    const XrVulkanDeviceCreateInfoKHR xr_dev_info = { .type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = system, .pfnGetInstanceProcAddr = fake_vk_get_instance_proc_addr, .vulkanPhysicalDevice = phys, .vulkanCreateInfo = &vk_dev_info };
+    VkDevice                          dev_out     = VK_NULL_HANDLE;
+    ASSERT_EQ(create_vk_device(instance, &xr_dev_info, &dev_out, &vk_result), XR_SUCCESS);
+    ASSERT_EQ(vk_result, VK_SUCCESS);
+    EXPECT_GE(fake_vk_device_ext_count, 71u);
+    EXPECT_TRUE(fake_vk_device_saw_last);
+    EXPECT_TRUE(fake_vk_device_saw_portability);
 }
 
 TEST_F(OxrVulkanTest, requirements_missing_is_reported)

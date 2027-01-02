@@ -9,6 +9,9 @@ config start with **Breaking:**.
 
 - Tracked keyboards (`XR_META_dynamic_object_tracker`) are found by `xrQuerySpacesFB` only, no longer by `xrDiscoverSpacesMETA`, as on Horizon OS. An app that discovers them works here and not on a headset; it now finds none here either.
 - `xrQuerySpacesFB` refuses a `maxResultCount` above `INT32_MAX` (such as `UINT32_MAX`) with `XR_ERROR_VALIDATION_FAILURE`, as Horizon OS does: it reads the count as a signed int. A query that asked for `UINT32_MAX` results worked here and failed on a headset.
+- Fixed: on macOS, shutting down the Cocoa video driver now removes its local `NSEvent` monitor and releases the hidden cursor, and a deferred shutdown from a non-main thread no longer frees the event queue or destroys its mutex while Cocoa windows can still deliver events.
+- Fixed: on Metal, binding a pipeline resets the bound texture count (and starting a render pass clears draw state), so drawing an untextured pipeline (such as projected passthrough's depth mask on the second eye) after a textured pipeline in the same pass no longer trips `prepare_draw` and drops the draw.
+- Fixed: on Vulkan, `xrCreateVulkanInstanceKHR` and `xrCreateVulkanDeviceKHR` no longer truncate extension lists at 64 entries, `xrCreateSession` validates `queueIndex` against the queue family's queue count instead of passing out-of-range indices to `vkGetDeviceQueue`, and mirror presentation waits on `VK_PIPELINE_STAGE_TRANSFER_BIT` and orders `vkCmdClearColorImage` before `vkCmdBlitImage`.
 
 ## 0.3.0 - 2026-12-22
 
