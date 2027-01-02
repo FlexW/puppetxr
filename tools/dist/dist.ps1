@@ -178,6 +178,9 @@ else
 
 $version = (Select-String -Path (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
 $name    = "puppetxr-$version-windows-x64"
+# Without the version: winget unpacks an upgrade to the same place, and the active runtime's path
+# in the registry has to stay valid
+$folder  = 'puppetxr-windows-x64'
 $stage   = Join-Path $build 'stage'
 $time    = [DateTimeOffset]::FromUnixTimeSeconds($epoch)
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage, $out
@@ -186,7 +189,8 @@ Invoke-Native cmake --install $build --prefix (Join-Path $stage $name)
 Copy-Item (Join-Path $build 'bin\puppetxr.pdb'), (Join-Path $build 'bin\puppetxrctl.pdb') (Join-Path $stage "$name-pdb")
 foreach ($tree in $name, "$name-pdb")
 {
-    New-ReproducibleZip -Directory (Join-Path $stage $tree) -Prefix $tree -Path (Join-Path $out "$tree.zip") -Time $time
+    $prefix = $tree -eq $name ? $folder : $tree
+    New-ReproducibleZip -Directory (Join-Path $stage $tree) -Prefix $prefix -Path (Join-Path $out "$tree.zip") -Time $time
 }
 
 $lines = @("commit: $commit", 'toolchain:')

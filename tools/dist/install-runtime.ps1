@@ -2,6 +2,7 @@
 # back to the runtime that had it. Needs an administrator: the loader reads
 # HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime. Runs on Windows PowerShell 5.1 and PowerShell 7:
 #   powershell -ExecutionPolicy Bypass -File install-runtime.ps1 [-Uninstall]
+# `puppetxrctl runtime activate` and `deactivate` do the same with the same registry values.
 
 param([switch]$Uninstall)
 
@@ -15,6 +16,29 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 {
     throw 'Run this from an administrator PowerShell: the active runtime is a machine-wide setting.'
+}
+
+# The name in the manifest tells; of a release that is gone only the file name is left
+function Test-PuppetxrManifest
+{
+    param([string]$Path)
+    $name = $null
+    if (Test-Path -LiteralPath $Path)
+    {
+        try
+        {
+            $name = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).runtime.name
+        }
+        catch
+        {
+            Write-Verbose "No JSON in $Path"
+        }
+    }
+    if ($name)
+    {
+        return $name -ceq 'puppetxr'
+    }
+    return (Split-Path $Path -Leaf) -in 'puppetxr.json', 'puppetxr-dev.json'
 }
 
 $current = (Get-ItemProperty -Path $khronos -Name ActiveRuntime -ErrorAction SilentlyContinue).ActiveRuntime
@@ -52,7 +76,7 @@ if ($current -eq $manifest)
 }
 # Another puppetxr release is never remembered, so installing one over another still gives the role
 # back to the runtime from before
-if ($current -and -not ($current -like '*\share\openxr\1\puppetxr.json'))
+if ($current -and -not (Test-PuppetxrManifest $current))
 {
     if (-not (Test-Path $saved))
     {

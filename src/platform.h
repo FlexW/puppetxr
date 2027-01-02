@@ -316,6 +316,14 @@ struct OS_RawEvent
     char            text[OS_EVENT_TEXT_LENGTH]; // Text: UTF-8, terminated
 };
 
+// Denied: the change needs an administrator or root
+enum class OS_RuntimeResult : u8
+{
+    Ok = 0,
+    Denied,
+    Failed,
+};
+
 // Raw events are forwarded here before translation, for the UI layer
 typedef void (*OS_RawEventHook)(const OS_RawEvent& event, void* user);
 
@@ -344,6 +352,7 @@ b8            os_file_exists        (const char* path);
 b8            os_directory_exists   (const char* path);
 char          os_path_list_separator (); // between the paths of a list in one variable: ':', ';' on Windows
 b8            os_module_directory   (char* out_dir, usize out_size); // directory of the library or executable this code is in
+b8            os_executable_path    (char* out_path, usize size, b8 resolved); // the running program; resolved, without symbolic links. Linux always resolves
 OS_Library*   os_library_open       (const char* name); // a shared library by file name, loaded if needed; null when there is none
 b8            os_library_path       (const char* name, char* out_path, usize size); // where a loaded library by file or install name lives; macOS only
 OS_Library*   os_vulkan_loader      (); // the Vulkan loader the app already loaded, or null
@@ -390,6 +399,14 @@ OS_SocketResult os_socket_send      (const OS_Socket* socket, const void* data, 
 OS_SocketResult os_socket_receive   (const OS_Socket* socket, void* data, usize capacity, usize& out_received);
 b8            os_socket_wait        (const OS_Socket* socket, u32 timeout_ms, b8 for_writing = false); // readable (or closed), or writable
 void          os_socket_close       (OS_Socket* socket);
+
+// The default runtime of the OpenXR loader: a registry value on Windows, active_runtime.json
+// elsewhere. $PUPPETXR_ACTIVE_RUNTIME_ROOT moves it for tests: a key below HKCU\Software on
+// Windows, the directory of active_runtime.json elsewhere.
+b8            os_active_runtime     (char* out_path, usize size); // its manifest, which may be missing; false when there is none
+OS_RuntimeResult os_set_active_runtime (const char* manifest, b8 remember); // an absolute path; remember keeps the current one for os_restore_active_runtime
+const char*   os_elevation_hint     (); // what to tell whom a Denied stopped
+OS_RuntimeResult os_restore_active_runtime (); // the remembered runtime if it is still installed, else none
 
 // A file that holds an exclusive lock while its process lives. The kernel drops the lock however
 // the process ends, so a file without a holder is stale, even after a crash.

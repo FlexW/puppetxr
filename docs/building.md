@@ -382,8 +382,10 @@ tools\dist\dist.ps1 -NoTests   # build, DLL check only, package
 
 Users unpack the zip anywhere and run `powershell -ExecutionPolicy Bypass -File
 install-runtime.ps1` from an administrator prompt: it makes the unpacked puppetxr the active
-runtime and remembers the previous one; `-Uninstall` gives the role back. Only 64-bit apps see
-it (32-bit apps read `WOW6432Node`, and there is no 32-bit build).
+runtime and remembers the previous one; `-Uninstall` gives the role back. `bin\puppetxrctl runtime
+activate` and `deactivate` do the same (docs/control-cli.md, Active runtime). The zip's folder is
+`puppetxr-windows-x64`, without the version, so that winget upgrades keep the manifest's path.
+Only 64-bit apps see it (32-bit apps read `WOW6432Node`, and there is no 32-bit build).
 
 ## Releasing
 
@@ -393,6 +395,7 @@ publishing the draft is done by hand after checking it.
 ```
 tools/release.sh 0.2.0     # checks, bumps the version, stamps CHANGELOG.md, commits, tags, pushes
 tools/release.sh --aur 0.2.0     # after publishing the draft: updates the AUR packages
+tools/release.sh --winget 0.2.0  # after publishing the draft: opens the pull request at winget-pkgs
 ```
 
 `tools/release.sh` (Linux and macOS) refuses unless on `main`, clean, equal to `origin/main`, the tag is
@@ -420,6 +423,12 @@ published, the tap's `autobump` workflow opens a pull request with the new versi
 its CI builds the bottles, and running the tap's `brew pr-pull` workflow with the pull request's
 number publishes them and pushes the formula. A change of dependencies, build options or installed
 files is edited by hand in the formula.
+
+`tools/release.sh --winget X.Y.Z` (also in Git Bash on Windows, where it runs `winget validate`)
+needs `gh`, logged in, and `unzip`. It checks the published zip against `SHA256SUMS`, writes the
+manifests of `FlexW.PuppetXR` (a zip with the portable command `puppetxrctl`; winget keeps all files
+of the zip), shows them, asks, and opens a pull request at `microsoft/winget-pkgs` from the
+account's fork, which it makes if there is none. Microsoft's checks and a moderator decide on it there.
 
 `.github/workflows/release.yml`:
 
@@ -486,8 +495,8 @@ override with `-DPUPPETXR_ACTIVE_RUNTIME_DIR=~/.config/openxr/1` for a per-user 
 to the manifest; on macOS `/usr/local/share/openxr/1/active_runtime.json`, the only one its
 loader reads. It replaces whatever runtime was active, so it is off by default. On
 Windows the active runtime is the registry value
-`HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime`; set it to the manifest path by hand
-or use `XR_RUNTIME_JSON`.
+`HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime`. After installing, `puppetxrctl runtime activate`
+does it on every platform and can be undone (docs/control-cli.md, Active runtime).
 
 | Option | Default | Effect |
 |---|---|---|

@@ -415,6 +415,32 @@ b8 os_module_directory (char* out_dir, usize out_size)
     return cstr_copy(out_dir, out_size, path);
 }
 
+b8 os_executable_path (char* out_path, usize size, b8 resolved)
+{
+    char path[OS_MAX_PATH] = {};
+#if HAVE_MACOS
+    u32 capacity = sizeof(path);
+    if (_NSGetExecutablePath(path, &capacity) != 0)
+    {
+        return false;
+    }
+#else
+    const ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (length <= 0 || (usize)length >= sizeof(path) - 1)
+    {
+        return false;
+    }
+#endif
+    if (!resolved)
+    {
+        return cstr_copy(out_path, size, path);
+    }
+    char*    real   = realpath(path, nullptr);
+    const b8 copied = real && cstr_copy(out_path, size, real);
+    free(real);
+    return copied;
+}
+
 b8 os_list_directory (const char* path, void (*callback)(const char* name, void* user), void* user)
 {
     ASSERT(callback);
@@ -1107,6 +1133,225 @@ b8 os_state_dir (char* out_path, usize size)
         }
     }
     return cstr_format(out_path, size, "%s/puppetxr", base) < size && os_create_directory(out_path);
+}
+
+//
+// Active OpenXR runtime
+//
+
+#if defined(__x86_64__)
+#define OS_RUNTIME_ARCH "x86_64"
+#elif defined(__aarch64__)
+#define OS_RUNTIME_ARCH "aarch64"
+#else
+#define OS_RUNTIME_ARCH "unknown"
+#endif
+#define OS_RUNTIME_PREVIOUS ".puppetxr-previous"
+
+// Symbolic links count even when what they point at is gone
+static b8 entry_exists (const char* path)
+{
+    struct stat info = {};
+    return lstat(path, &info) == 0;
+}
+
+static OS_RuntimeResult runtime_error (i32 error)
+{
+    return error == EACCES || error == EPERM || error == EROFS ? OS_RuntimeResult::Denied : OS_RuntimeResult::Failed;
+}
+
+// The directory activation writes to: per user on Linux, the only one the loader reads on macOS
+static b8 runtime_directory (char* out, usize size)
+{
+    const char* root = os_env("PUPPETXR_ACTIVE_RUNTIME_ROOT");
+    if (root && root[0])
+    {
+        return cstr_format(out, size, "%s", root) < size;
+    }
+#if HAVE_MACOS
+    return cstr_format(out, size, "/usr/local/share/openxr/1") < size;
+#else
+    const char* config = os_env("XDG_CONFIG_HOME");
+    if (config && config[0])
+    {
+        return cstr_format(out, size, "%s/openxr/1", config) < size;
+    }
+    const char* home = os_env("HOME");
+    return home && home[0] && cstr_format(out, size, "%s/.config/openxr/1", home) < size;
+#endif
+}
+
+// The loader takes the file named after the architecture over the plain one
+static b8 runtime_file (const char* directory, char* out, usize size)
+{
+    if (cstr_format(out, size, "%s/active_runtime." OS_RUNTIME_ARCH ".json", directory) < size && entry_exists(out))
+    {
+        return true;
+    }
+    return cstr_format(out, size, "%s/active_runtime.json", directory) < size;
+}
+
+// What the file of that directory stands for: the target of a symbolic link, or the file itself
+static b8 runtime_manifest (const char* directory, char* out_path, usize size)
+{
+    char file[OS_MAX_PATH];
+    if (!runtime_file(directory, file, sizeof(file)) || !entry_exists(file))
+    {
+        return false;
+    }
+    char          target[OS_MAX_PATH] = {};
+    const ssize_t length              = readlink(file, target, sizeof(target) - 1);
+    if (length <= 0)
+    {
+        return cstr_copy(out_path, size, file);
+    }
+    return target[0] == '/' ? cstr_copy(out_path, size, target) : cstr_format(out_path, size, "%s/%s", directory, target) < size;
+}
+
+b8 os_active_runtime (char* out_path, usize size)
+{
+    char directory[OS_MAX_PATH];
+    if (runtime_directory(directory, sizeof(directory)) && runtime_manifest(directory, out_path, size))
+    {
+        return true;
+    }
+#if HAVE_LINUX
+    const char* root = os_env("PUPPETXR_ACTIVE_RUNTIME_ROOT");
+    if (root && root[0])
+    {
+        return false;
+    }
+    const char* configured = os_env("XDG_CONFIG_DIRS");
+    char        list[OS_MAX_PATH];
+    if (cstr_format(list, sizeof(list), "%s:/etc", configured && configured[0] ? configured : "/etc/xdg") >= sizeof(list))
+    {
+        return false;
+    }
+    for (char* entry = list; entry;)
+    {
+        char* next = strchr(entry, ':');
+        if (next)
+        {
+            *next++ = 0;
+        }
+        if (entry[0] && cstr_format(directory, sizeof(directory), "%s/openxr/1", entry) < sizeof(directory) && runtime_manifest(directory, out_path, size))
+        {
+            return true;
+        }
+        entry = next;
+    }
+#endif
+    return false;
+}
+
+// Not os_create_directories: what root creates here every user has to read
+static b8 create_shared_directories (const char* path)
+{
+    char partial[OS_MAX_PATH];
+    if (!cstr_copy(partial, sizeof(partial), path))
+    {
+        return false;
+    }
+    for (char* at = partial + 1;; at++)
+    {
+        const char separator = *at;
+        if (separator == '/' || separator == 0)
+        {
+            *at = 0;
+            // Independent of the umask, which root may have closed to others
+            if (mkdir(partial, 0755) == 0)
+            {
+                (void)chmod(partial, 0755);
+            }
+            else if (errno != EEXIST)
+            {
+                return false;
+            }
+            *at = separator;
+        }
+        if (separator == 0)
+        {
+            return true;
+        }
+    }
+}
+
+OS_RuntimeResult os_set_active_runtime (const char* manifest, b8 remember)
+{
+    char directory[OS_MAX_PATH];
+    char file[OS_MAX_PATH];
+    char previous[OS_MAX_PATH];
+    char temporary[OS_MAX_PATH];
+    if (!manifest || manifest[0] != '/' || !runtime_directory(directory, sizeof(directory)))
+    {
+        return OS_RuntimeResult::Failed;
+    }
+    if (!create_shared_directories(directory))
+    {
+        return runtime_error(errno);
+    }
+    if (!runtime_file(directory, file, sizeof(file)) || cstr_format(previous, sizeof(previous), "%s" OS_RUNTIME_PREVIOUS, file) >= sizeof(previous) || cstr_format(temporary, sizeof(temporary), "%s.%u.tmp", file, os_process_id()) >= sizeof(temporary))
+    {
+        return OS_RuntimeResult::Failed;
+    }
+    // The link is made first, so a refusal leaves the current runtime as it was
+    (void)unlink(temporary);
+    if (symlink(manifest, temporary) != 0)
+    {
+        return runtime_error(errno);
+    }
+    b8 moved = false;
+    if (remember)
+    {
+        moved = rename(file, previous) == 0;
+        if (!moved && errno == ENOENT)
+        {
+            (void)unlink(previous); // of an activation someone undid by hand
+        }
+        else if (!moved)
+        {
+            const i32 error = errno;
+            (void)unlink(temporary);
+            return runtime_error(error);
+        }
+    }
+    if (rename(temporary, file) != 0)
+    {
+        const i32 error = errno;
+        (void)unlink(temporary);
+        if (moved)
+        {
+            (void)rename(previous, file);
+        }
+        return runtime_error(error);
+    }
+    return OS_RuntimeResult::Ok;
+}
+
+const char* os_elevation_hint ()
+{
+    return "run this with sudo";
+}
+
+OS_RuntimeResult os_restore_active_runtime ()
+{
+    char directory[OS_MAX_PATH];
+    char file[OS_MAX_PATH];
+    char previous[OS_MAX_PATH];
+    if (!runtime_directory(directory, sizeof(directory)) || !runtime_file(directory, file, sizeof(file)) || cstr_format(previous, sizeof(previous), "%s" OS_RUNTIME_PREVIOUS, file) >= sizeof(previous))
+    {
+        return OS_RuntimeResult::Failed;
+    }
+    if (os_file_exists(previous))
+    {
+        return rename(previous, file) == 0 ? OS_RuntimeResult::Ok : runtime_error(errno);
+    }
+    if (unlink(file) != 0 && errno != ENOENT)
+    {
+        return runtime_error(errno);
+    }
+    (void)unlink(previous);
+    return OS_RuntimeResult::Ok;
 }
 
 u32 os_process_id ()

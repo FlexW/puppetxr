@@ -223,7 +223,7 @@ target_include_directories(puppetxr_core PUBLIC src PRIVATE ${CMAKE_BINARY_DIR}/
 # the windows, Carbon for the keyboard layout (platform_macos.mm). Linux loads its window system
 # libraries at runtime; pthreads are a library of their own before glibc 2.34.
 if (WIN32)
-    set(PUPPETXR_PLATFORM_LIBS ws2_32 ole32 user32 gdi32)
+    set(PUPPETXR_PLATFORM_LIBS ws2_32 ole32 user32 gdi32 advapi32)
 elseif (APPLE)
     set(PUPPETXR_PLATFORM_LIBS "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework AppKit" "-framework Carbon" "-framework CoreGraphics")
 else ()
