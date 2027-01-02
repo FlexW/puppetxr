@@ -57,7 +57,7 @@ struct Array
         if (new_allocated > allocated)
         {
             allocated = new_allocated;
-            data      = (T*)os_memory_realloc(data, allocated * sizeof(T));
+            data      = (T*)os_memory_realloc((void*)data, allocated * sizeof(T));
         }
     }
 
@@ -66,14 +66,14 @@ struct Array
         reserve(new_length);
         if (new_length > length)
         {
-            memory_zero(data + length, (new_length - length) * sizeof(T));
+            memory_zero((void*)(data + length), (new_length - length) * sizeof(T));
         }
         length = new_length;
     }
 
     void release ()
     {
-        os_memory_release(data);
+        os_memory_release((void*)data);
         data      = nullptr;
         length    = 0;
         allocated = 0;
@@ -97,16 +97,16 @@ struct Array
             reserve(new_allocated);
         }
 
-        memory_move(data + index + new_count, data + index, (length - index) * sizeof(T));
+        memory_move((void*)(data + index + new_count), (const void*)(data + index), (length - index) * sizeof(T));
         length += new_count;
 
         if (new_items)
         {
-            memory_copy(data + index, new_items, new_count * sizeof(T));
+            memory_copy((void*)(data + index), (const void*)new_items, new_count * sizeof(T));
         }
         else
         {
-            memory_zero(data + index, new_count * sizeof(T));
+            memory_zero((void*)(data + index), new_count * sizeof(T));
         }
     }
 

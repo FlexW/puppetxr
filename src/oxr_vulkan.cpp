@@ -428,7 +428,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanInstanceKHR (XrInstance 
 static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanDeviceKHR (XrInstance instance, const XrVulkanDeviceCreateInfoKHR* info, VkDevice* out_device, VkResult* out_result)
 {
     const OXR_Lock lock(__func__);
-    OXR_GET_CONST_INSTANCE(inst, instance);
+    OXR_GET_INSTANCE(inst, instance);
     OXR_CHECK_TYPE(info, XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR);
     OXR_CHECK(out_device && out_result && info->pfnGetInstanceProcAddr && info->vulkanCreateInfo && info->vulkanPhysicalDevice);
     *out_device = VK_NULL_HANDLE;
@@ -462,6 +462,18 @@ static XRAPI_ATTR XrResult XRAPI_CALL oxr_xrCreateVulkanDeviceKHR (XrInstance in
     if (*out_result != VK_SUCCESS)
     {
         LOG_ERROR("vkCreateDevice failed with %d", (i32)*out_result);
+        return XR_SUCCESS;
+    }
+    inst->vk_device = *out_device;
+    memory_zero(inst->vk_device_queues, sizeof(inst->vk_device_queues));
+    for (u32 i = 0; create_info.pQueueCreateInfos && i < create_info.queueCreateInfoCount; i++)
+    {
+        // vkGetDeviceQueue reaches only the queues created without flags
+        const VkDeviceQueueCreateInfo& queues = create_info.pQueueCreateInfos[i];
+        if (queues.flags == 0 && queues.queueFamilyIndex < OXR_MAX_VK_QUEUE_FAMILIES)
+        {
+            inst->vk_device_queues[queues.queueFamilyIndex] = queues.queueCount;
+        }
     }
     return XR_SUCCESS;
 }
@@ -551,13 +563,17 @@ XrResult oxr_vk_create_session_graphics (const OXR_Instance* inst, const XrBaseI
         LOG_ERROR("Queue family %u is out of range (%u families)", binding->queueFamilyIndex, family_count);
         return XR_ERROR_VALIDATION_FAILURE;
     }
+    // A device the app made itself bounds the index by its family alone, one from
+    // xrCreateVulkanDeviceKHR by the queues it asked for
     Array<VkQueueFamilyProperties> families = {};
     defer { families.release(); };
     families.resize(family_count);
     get_families(binding->physicalDevice, &family_count, families.data);
-    if (binding->queueFamilyIndex >= family_count || binding->queueIndex >= families[binding->queueFamilyIndex].queueCount)
+    const b8  created_here = binding->device == inst->vk_device && binding->queueFamilyIndex < OXR_MAX_VK_QUEUE_FAMILIES;
+    const u32 queue_count  = created_here ? inst->vk_device_queues[binding->queueFamilyIndex] : families[binding->queueFamilyIndex].queueCount;
+    if (binding->queueIndex >= queue_count)
     {
-        LOG_ERROR("Queue index %u is out of range for family %u (%u queues)", binding->queueIndex, binding->queueFamilyIndex, binding->queueFamilyIndex < family_count ? families[binding->queueFamilyIndex].queueCount : 0u);
+        LOG_ERROR("Queue index %u is out of range for family %u (%u queues)", binding->queueIndex, binding->queueFamilyIndex, queue_count);
         return XR_ERROR_VALIDATION_FAILURE;
     }
 

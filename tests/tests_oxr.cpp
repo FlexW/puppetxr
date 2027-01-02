@@ -2355,6 +2355,11 @@ TEST_F(OxrVulkanTest, session_needs_requirements_call_and_matching_device)
     info.next = &bad_queue;
     EXPECT_EQ(xr.xrCreateSession(instance, &info, &session), XR_ERROR_VALIDATION_FAILURE);
 
+    // The family may have more queues than the one xrCreateVulkanDeviceKHR created
+    const XrGraphicsBindingVulkan2KHR uncreated_queue = { .type = XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR, .instance = vk_instance, .physicalDevice = vk_physical, .device = vk_device, .queueFamilyIndex = queue_family, .queueIndex = 1 };
+    info.next = &uncreated_queue;
+    EXPECT_EQ(xr.xrCreateSession(instance, &info, &session), XR_ERROR_VALIDATION_FAILURE);
+
     create_vulkan_session();
     ASSERT_NE(session, XR_NULL_HANDLE);
     u32 count = 0;
@@ -2388,6 +2393,7 @@ b8           fake_vk_instance_saw_last      = false;
 u32          fake_vk_device_ext_count       = 0;
 b8           fake_vk_device_saw_last        = false;
 b8           fake_vk_device_saw_portability = false;
+u32          fake_vk_family_queues          = 4;
 
 VkPhysicalDevice fake_vk_handle (u32 index)
 {
@@ -2436,6 +2442,15 @@ VKAPI_ATTR void VKAPI_CALL fake_vk_get_properties (VkPhysicalDevice device, VkPh
     properties->deviceType = ((const FakeVkDevice*)device)->type;
 }
 
+VKAPI_ATTR void VKAPI_CALL fake_vk_get_queue_families (VkPhysicalDevice, uint32_t* count, VkQueueFamilyProperties* properties)
+{
+    if (properties && *count > 0)
+    {
+        properties[0] = { .queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT, .queueCount = fake_vk_family_queues };
+    }
+    *count = 1;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL fake_vk_enumerate_device_extensions (VkPhysicalDevice device, const char*, uint32_t* count, VkExtensionProperties* properties)
 {
     const b8 subset = ((const FakeVkDevice*)device)->portability_subset;
@@ -2468,6 +2483,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL fake_vk_get_instance_proc_addr (VkInsta
     if (cstr_equal(name, "vkEnumerateDeviceExtensionProperties"))
     {
         return (PFN_vkVoidFunction)fake_vk_enumerate_device_extensions;
+    }
+    if (cstr_equal(name, "vkGetPhysicalDeviceQueueFamilyProperties"))
+    {
+        return (PFN_vkVoidFunction)fake_vk_get_queue_families;
     }
     return nullptr;
 }
@@ -2573,6 +2592,38 @@ TEST_F(OxrVulkanDeviceChoiceTest, more_than_64_extensions_are_not_truncated)
     EXPECT_GE(fake_vk_device_ext_count, 71u);
     EXPECT_TRUE(fake_vk_device_saw_last);
     EXPECT_TRUE(fake_vk_device_saw_portability);
+}
+
+// vkGetDeviceQueue takes only an index below the queueCount the device was created with, which
+// can be fewer than its family has
+TEST_F(OxrVulkanDeviceChoiceTest, a_session_on_a_queue_the_device_did_not_create_fails)
+{
+    PFN_xrGetVulkanGraphicsRequirements2KHR get_requirements = nullptr;
+    PFN_xrCreateVulkanDeviceKHR             create_vk_device = nullptr;
+    ASSERT_EQ(gipa(instance, "xrGetVulkanGraphicsRequirements2KHR", (PFN_xrVoidFunction*)&get_requirements), XR_SUCCESS);
+    ASSERT_EQ(gipa(instance, "xrCreateVulkanDeviceKHR", (PFN_xrVoidFunction*)&create_vk_device), XR_SUCCESS);
+    XrGraphicsRequirementsVulkan2KHR requirements = { .type = XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR };
+    ASSERT_EQ(get_requirements(instance, system, &requirements), XR_SUCCESS);
+
+    fake_vk_devices[0]    = { .type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU };
+    fake_vk_devices_count = 1;
+    fake_vk_family_queues = 4;
+    const XrVulkanGraphicsDeviceGetInfoKHR get_info = { .type = XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR, .systemId = system, .vulkanInstance = vk_instance };
+    VkPhysicalDevice                       physical = VK_NULL_HANDLE;
+    ASSERT_EQ(get_vk_device(instance, &get_info, &physical), XR_SUCCESS);
+
+    const f32                         priority    = 1.0f;
+    const VkDeviceQueueCreateInfo     queue_info  = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
+    const VkDeviceCreateInfo          device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info };
+    const XrVulkanDeviceCreateInfoKHR xr_info     = { .type = XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR, .systemId = system, .pfnGetInstanceProcAddr = fake_vk_get_instance_proc_addr, .vulkanPhysicalDevice = physical, .vulkanCreateInfo = &device_info };
+    VkDevice                          device      = VK_NULL_HANDLE;
+    VkResult                          vk_result   = VK_ERROR_UNKNOWN;
+    ASSERT_EQ(create_vk_device(instance, &xr_info, &device, &vk_result), XR_SUCCESS);
+    ASSERT_EQ(vk_result, VK_SUCCESS);
+
+    const XrGraphicsBindingVulkan2KHR binding = { .type = XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR, .instance = vk_instance, .physicalDevice = physical, .device = device, .queueFamilyIndex = 0, .queueIndex = 1 };
+    const XrSessionCreateInfo         info    = { .type = XR_TYPE_SESSION_CREATE_INFO, .next = &binding, .systemId = system };
+    EXPECT_EQ(xr.xrCreateSession(instance, &info, &session), XR_ERROR_VALIDATION_FAILURE);
 }
 
 TEST_F(OxrVulkanTest, requirements_missing_is_reported)

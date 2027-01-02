@@ -310,11 +310,15 @@ cmake --preset mac-debug && cmake --build --preset mac-debug && ctest --preset m
   windows close when it next comes by, never on the calling thread, where AppKit traps (test
   `OxrMetalRealWindowTest.the_last_instance_ends_on_a_thread_while_the_main_thread_is_blocked`). A
   later start on the main thread runs that stop first, so it never closes the new windows (test
-  `OxrMetalRealWindowTest.a_new_instance_on_the_main_thread_keeps_its_window_after_one_ended_elsewhere`). Inside NSApp's running event
+  `OxrMetalRealWindowTest.a_new_instance_on_the_main_thread_keeps_its_window_after_one_ended_elsewhere`).
+  Until a posted stop has run, the windows still deliver events: `os_shutdown` only closes the event
+  queue (`queue_open`), and `os_release` frees it and its mutex once no stop is pending (test
+  `PlatformAppEventsTest.deferred_shutdown_from_worker_thread_does_not_uaf_event_queue`). Inside NSApp's running event
   loop the app dispatches the events, so the pump leaves them (`app_runs_event_loop`).
 - Keys and mouse in apps that own NSApp (Unity's editor, Godot): NSApp routes keys and moves to the
   key window alone, whoever dispatches them. A local NSEvent monitor, which fires inside
-  `-[NSApplication sendEvent:]`, takes the key, modifier and move events of our windows; the view
+  `-[NSApplication sendEvent:]`, takes the key, modifier and move events of our windows (added when
+  video starts, removed when it stops: `PlatformAppEventsTest.shutdown_removes_the_event_monitor`); the view
   takes buttons, the wheel and the text keys type (`NSTextInputClient`). The ISO swap of the keys
   left of 1 and Z follows the keyboard's type. Tests: `PlatformAppEventsTest.*` (NSApp swapped to a
   plain `NSApplication`, real `NSEvent`s dispatched like the app or queued for the pump).

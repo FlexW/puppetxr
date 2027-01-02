@@ -25,6 +25,7 @@
 #define OXR_MAX_BOUND_SOURCES 8
 #define OXR_MAX_IMAGE_SIZE    8192
 #define OXR_MAX_LAYERS        16
+#define OXR_MAX_VK_QUEUE_FAMILIES 32
 #define OXR_HAPTIC_FRAME_PERIOD 20000000 // XR_EXT_haptic_parametric streams: one frame every 20 ms suits the simulated outputs
 #define OXR_MAX_TRIANGLE_MESH_VERTICES  65536  // per XR_FB_triangle_mesh mesh
 #define OXR_MAX_TRIANGLE_MESH_TRIANGLES 131072
@@ -526,6 +527,8 @@ struct OXR_Instance
     b8                vk_no_window_extensions;   // xrCreateVulkanInstanceKHR left out the mirror window's, which the driver lacks
     void*             vk_instance;               // the app's VkInstance once known
     void*             vk_physical_device;        // the device handed out by xrGetVulkanGraphicsDevice(2)KHR
+    void*             vk_device;                 // the last device xrCreateVulkanDeviceKHR created
+    u32               vk_device_queues[OXR_MAX_VK_QUEUE_FAMILIES]; // queues it created per family, vkGetDeviceQueue's bound
     u64               vk_surface;                // VkSurfaceKHR of the mirror window, 0 when headless
 };
 

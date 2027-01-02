@@ -1171,7 +1171,16 @@ struct PlatformAppEventsTest : testing::Test
         app       = objc_send<void*>(objc_getClass("NSApplication"), "sharedApplication");
         app_class = object_getClass((id)app);
         object_setClass((id)app, objc_getClass("NSApplication"));
-        // The window by its title among the app's
+        find_ns_window();
+        ASSERT_NE(ns_window_of, nullptr);
+        OS_Event drain[64];
+        os_poll_events(drain, 64);
+    }
+
+    // The window by its title among the app's
+    void find_ns_window ()
+    {
+        ns_window_of        = nullptr;
         void* const windows = objc_send<void*>(app, "windows");
         const u64   count   = objc_send<u64>(windows, "count");
         for (u64 i = 0; i < count; i++)
@@ -1183,9 +1192,6 @@ struct PlatformAppEventsTest : testing::Test
                 ns_window_of = candidate;
             }
         }
-        ASSERT_NE(ns_window_of, nullptr);
-        OS_Event drain[64];
-        os_poll_events(drain, 64);
     }
 
     void TearDown () override
@@ -1278,18 +1284,7 @@ TEST_F(PlatformAppEventsTest, shutdown_removes_the_event_monitor)
     EXPECT_TRUE(os_mac_has_monitor());
     window = os_create_window("app events", 200, 150, false, 0, true);
     ASSERT_NE(window, nullptr);
-    ns_window_of        = nullptr;
-    void* const windows = objc_send<void*>(app, "windows");
-    const u64   n       = objc_send<u64>(windows, "count");
-    for (u64 i = 0; i < n; i++)
-    {
-        void* const candidate = objc_send<void*>(windows, "objectAtIndex:", i);
-        void* const title     = objc_send<void*>(candidate, "title");
-        if (title && cstr_equal(objc_send<const char*>(title, "UTF8String"), "app events"))
-        {
-            ns_window_of = candidate;
-        }
-    }
+    find_ns_window();
     ASSERT_NE(ns_window_of, nullptr);
     OS_Event drain[64];
     os_poll_events(drain, 64);
@@ -1305,8 +1300,9 @@ static i32 shutdown_from_worker (void* user)
     return 0;
 }
 
-// Regression: os_shutdown off the main thread posts stop_video_now when the main thread is busy,
-// and used to destroy queue_mutex and free queue while Cocoa windows still queued events
+// os_shutdown off a thread while the main thread is busy posts the stop; the windows deliver
+// events until it runs, into a queue that must outlive the shutdown. The race with the old code,
+// which freed the queue and its mutex at once, shows under TSan and ASan (mac-tsan, mac-asan).
 TEST_F(PlatformAppEventsTest, deferred_shutdown_from_worker_thread_does_not_uaf_event_queue)
 {
     OS_Atomic32 done   = {};
@@ -1318,7 +1314,7 @@ TEST_F(PlatformAppEventsTest, deferred_shutdown_from_worker_thread_does_not_uaf_
         os_sleep_ns(1000000);
     }
     EXPECT_EQ(os_thread_join(thread), 0);
-    // Still before os_serve_posted runs stop_video_now on the main thread
+    ASSERT_TRUE(os_mac_has_monitor()) << "the stop ran at once, the deferred path went untested";
     like_the_app(key_event(13, false));
     os_serve_posted(0);
     window = nullptr;
