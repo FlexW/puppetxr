@@ -401,15 +401,16 @@ new, the version is not older than `project(puppetxr VERSION ...)` and `## Unrel
 sets the CMake version, renames the section to `## X.Y.Z - <date>` under a new empty
 Unreleased, commits `release X.Y.Z`, tags `vX.Y.Z` (annotated) and pushes both atomically.
 
-`tools/release.sh --aur X.Y.Z` updates the AUR packages `puppetxr` and `puppetxr-bin`. It needs
-Arch Linux with `base-devel`, the `makedepends` of `puppetxr` (cmake, ninja, python, shaderc) and
-an SSH key of the packages' maintainer; check the host key SSH shows on the first connection
-against the fingerprints on <https://aur.archlinux.org>. It takes the checksums from the published
-`SHA256SUMS` (a draft's files are not public, so it fails before publishing), builds both packages,
-shows the diff, asks, and pushes. A package already at the version is left alone, so it can be run
-again after a failure. `puppetxr-git` takes its version from `main` when it is built and needs no
-update; a change of dependencies, build options or installed files is edited by hand in the
-packages, `puppetxr-git` included.
+`tools/release.sh --aur X.Y.Z` updates the AUR packages `puppetxr` and `puppetxr-bin`. It needs Arch
+Linux with `base-devel`, the `makedepends` of `puppetxr` (cmake, ninja, python, shaderc) and an SSH
+key of the packages' maintainer; check the host key SSH shows on the first connection against the
+fingerprints on <https://aur.archlinux.org>. It takes the checksums from the published `SHA256SUMS`
+(a draft's files are not public, so it fails before publishing), builds both packages, shows the
+diff, asks, and pushes. It builds in `${XDG_CACHE_HOME:-~/.cache}/puppetxr-aur.*`, removed when it
+ends, since `/tmp` on Arch is a tmpfs too small for the link. A package already at the version is
+left alone, so it can be run again after a failure. `puppetxr-git` takes its version from `main`
+when it is built and needs no update; a change of dependencies, build options or installed files is
+edited by hand in the packages, `puppetxr-git` included.
 
 `.github/workflows/release.yml`:
 

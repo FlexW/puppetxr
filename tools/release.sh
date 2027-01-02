@@ -71,7 +71,10 @@ update_aur()
     local i
 
     command -v makepkg > /dev/null || fail "no makepkg: the AUR packages are built on Arch Linux"
-    work=$(mktemp -d)
+    # Not /tmp: on Arch it is a tmpfs of half the RAM, too small for the LTO link of puppetxr
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}
+    mkdir -p "$cache"
+    work=$(mktemp -d "$cache/puppetxr-aur.XXXXXX")
     trap 'rm -rf "$work"' EXIT
     cd "$work"
 
