@@ -66,6 +66,10 @@ static const char* ctl_usage =
     "usage: puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [args]\n"
     "\n"
     "  list                                 running simulators\n"
+    "  runtime [status]                     the active OpenXR runtime, the one apps use by default; needs no simulator\n"
+    "  runtime activate | deactivate        make puppetxr the active runtime, or give the role back to the one before;\n"
+    "                                       an administrator on Windows, sudo on macOS, neither on Linux\n"
+    "  runtime path                         puppetxr's manifest, for XR_RUNTIME_JSON\n"
     "  status\n"
     "  pose <device> [x y z [qx qy qz qw]]  get, or set in stage space; devices: head, left, right\n"
     "  active <device> on|off\n"
@@ -1592,6 +1596,161 @@ static i32 run_shell (CTL_Connection& connection, CTL_Simulator& simulator, cons
     return status;
 }
 
+// A release's manifest, or the one a build tree has for development; what install-runtime.ps1 tells by
+static b8 is_puppetxr_manifest (const char* path)
+{
+    const char* name = path;
+    for (const char* at = path; *at; at++)
+    {
+        name = *at == '/' || *at == '\\' ? at + 1 : name;
+    }
+    return cstr_equal(name, "puppetxr.json") || cstr_equal(name, "puppetxr-dev.json");
+}
+
+// The manifest next to this program. The path as it was started comes first: a package manager's
+// link stays where it is over upgrades, what it points at may not.
+static b8 find_manifest (char* out, usize size)
+{
+    for (u32 attempt = 0; attempt < 2; attempt++)
+    {
+        char prefix[OS_MAX_PATH];
+        if (!os_executable_path(prefix, sizeof(prefix), attempt == 1))
+        {
+            continue;
+        }
+        char separator = '/';
+        for (u32 up = 0; up < 2; up++)
+        {
+            usize end = cstr_length(prefix);
+            while (end > 0 && prefix[end - 1] != '/' && prefix[end - 1] != '\\')
+            {
+                end--;
+            }
+            if (end > 0)
+            {
+                separator       = prefix[end - 1];
+                prefix[end - 1] = 0;
+            }
+        }
+        const char s = separator;
+        if (cstr_format(out, size, "%s%cshare%copenxr%c1%cpuppetxr.json", prefix, s, s, s, s) < size && os_file_exists(out))
+        {
+            return true;
+        }
+        if (cstr_format(out, size, "%s%cpuppetxr-dev.json", prefix, s) < size && os_file_exists(out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static i32 report_runtime_change (OS_RuntimeResult result)
+{
+    if (result == OS_RuntimeResult::Denied)
+    {
+        os_print_error("permission denied: %s\n", os_elevation_hint());
+    }
+    else if (result == OS_RuntimeResult::Failed)
+    {
+        os_print_error("cannot change the active OpenXR runtime\n");
+    }
+    return result == OS_RuntimeResult::Ok ? CTL_EXIT_OK : CTL_EXIT_FAILED;
+}
+
+static i32 run_runtime_status (b8 json)
+{
+    char        active[OS_MAX_PATH]   = {};
+    char        manifest[OS_MAX_PATH] = {};
+    const b8    any                   = os_active_runtime(active, sizeof(active));
+    const b8    found                 = find_manifest(manifest, sizeof(manifest));
+    const char* forced                = os_env("XR_RUNTIME_JSON");
+    if (json)
+    {
+        char out[OS_MAX_PATH * 4] = {};
+        append(out, sizeof(out), "{\"puppetxr\":%s,\"missing\":%s", any && is_puppetxr_manifest(active) ? "true" : "false", any && !os_file_exists(active) ? "true" : "false");
+        if (any)
+        {
+            append_string(out, sizeof(out), "active", active);
+        }
+        if (found)
+        {
+            append_string(out, sizeof(out), "manifest", manifest);
+        }
+        os_print("%s}\n", out);
+        return CTL_EXIT_OK;
+    }
+    os_print("active:   %s%s\n", any ? active : "none", any && !os_file_exists(active) ? " (missing)" : "");
+    os_print("puppetxr: %s\n", found ? manifest : "no manifest next to puppetxrctl");
+    if (forced && forced[0])
+    {
+        os_print("XR_RUNTIME_JSON overrides the active runtime here: %s\n", forced);
+    }
+    return CTL_EXIT_OK;
+}
+
+// The machine's default runtime, without a simulator
+static i32 run_runtime (u32 count, const char* const* words, b8 json)
+{
+    const char* command = count > 1 ? words[1] : "status";
+    if (count <= 2 && cstr_equal(command, "status"))
+    {
+        return run_runtime_status(json);
+    }
+    const b8 activate   = count == 2 && cstr_equal(command, "activate");
+    const b8 deactivate = count == 2 && cstr_equal(command, "deactivate");
+    const b8 path       = count == 2 && cstr_equal(command, "path");
+    if (!activate && !deactivate && !path)
+    {
+        os_print_error("%s", ctl_usage);
+        return CTL_EXIT_USAGE;
+    }
+
+    char active[OS_MAX_PATH] = {};
+    b8   any                 = os_active_runtime(active, sizeof(active));
+    if (deactivate)
+    {
+        if (any && is_puppetxr_manifest(active))
+        {
+            const i32 code = report_runtime_change(os_restore_active_runtime());
+            if (code != CTL_EXIT_OK)
+            {
+                return code;
+            }
+            any = os_active_runtime(active, sizeof(active));
+            if (any && is_puppetxr_manifest(active))
+            {
+                os_print_error("puppetxr is still active: %s is set for the whole system\n", active);
+                return CTL_EXIT_FAILED;
+            }
+        }
+        os_print("active: %s\n", any ? active : "none");
+        return CTL_EXIT_OK;
+    }
+
+    char manifest[OS_MAX_PATH];
+    if (!find_manifest(manifest, sizeof(manifest)))
+    {
+        os_print_error("no share/openxr/1/puppetxr.json next to puppetxrctl's directory; run the puppetxrctl of an installed or unpacked release\n");
+        return CTL_EXIT_FAILED;
+    }
+    if (path)
+    {
+        os_print("%s\n", manifest);
+        return CTL_EXIT_OK;
+    }
+    if (!any || !cstr_equal(active, manifest))
+    {
+        const i32 code = report_runtime_change(os_set_active_runtime(manifest, !any || !is_puppetxr_manifest(active)));
+        if (code != CTL_EXIT_OK)
+        {
+            return code;
+        }
+    }
+    os_print("active: %s\n", manifest);
+    return CTL_EXIT_OK;
+}
+
 //
 // Entry point
 //
@@ -1644,6 +1803,10 @@ int main (int argc, char** argv) // NOLINT(misc-const-correctness): the signatur
     if (cstr_equal(command, "list"))
     {
         return run_list(options.json);
+    }
+    if (cstr_equal(command, "runtime"))
+    {
+        return run_runtime(count, words, options.json);
     }
 
     char request_line[CTL_MAX_REQUEST];

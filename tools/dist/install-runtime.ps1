@@ -2,6 +2,7 @@
 # back to the runtime that had it. Needs an administrator: the loader reads
 # HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime. Runs on Windows PowerShell 5.1 and PowerShell 7:
 #   powershell -ExecutionPolicy Bypass -File install-runtime.ps1 [-Uninstall]
+# `puppetxrctl runtime activate` and `deactivate` do the same with the same registry values.
 
 param([switch]$Uninstall)
 
@@ -52,7 +53,7 @@ if ($current -eq $manifest)
 }
 # Another puppetxr release is never remembered, so installing one over another still gives the role
 # back to the runtime from before
-if ($current -and -not ($current -like '*\share\openxr\1\puppetxr.json'))
+if ($current -and (Split-Path $current -Leaf) -notin 'puppetxr.json', 'puppetxr-dev.json')
 {
     if (-not (Test-Path $saved))
     {

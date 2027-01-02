@@ -421,6 +421,34 @@ b8 os_module_directory (char* out_dir, usize out_size)
     return cstr_copy(out_dir, out_size, path);
 }
 
+b8 os_executable_path (char* out_path, usize size, b8 resolved)
+{
+    wchar_t     wide[OS_MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, wide, ARRAY_SIZE(wide));
+    if (length == 0 || length >= ARRAY_SIZE(wide))
+    {
+        return false;
+    }
+    if (!resolved)
+    {
+        return os_win_from_wide(wide, out_path, size);
+    }
+    const HANDLE file = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+    const DWORD final_length = GetFinalPathNameByHandleW(file, wide, ARRAY_SIZE(wide), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(file);
+    if (final_length == 0 || final_length >= ARRAY_SIZE(wide))
+    {
+        return false;
+    }
+    // \\?\C:\... as C:\...; a share (\\?\UNC\...) keeps the prefix
+    const b8 drive = final_length > 6 && wcsncmp(wide, L"\\\\?\\", 4) == 0 && wide[5] == L':';
+    return os_win_from_wide(drive ? wide + 4 : wide, out_path, size);
+}
+
 b8 os_list_directory (const char* path, void (*callback)(const char* name, void* user), void* user)
 {
     ASSERT(callback);
@@ -1190,6 +1218,129 @@ b8 os_state_dir (char* out_path, usize size)
     }
     const char* local = os_env("LOCALAPPDATA");
     return local && local[0] && cstr_format(out_path, size, "%s\\puppetxr", local) < size && os_create_directory(out_path);
+}
+
+//
+// Active OpenXR runtime: the values of tools/dist/install-runtime.ps1, so either undoes the other
+//
+
+#define WIN_RUNTIME_VALUE  L"ActiveRuntime"
+#define WIN_PREVIOUS_VALUE L"PreviousActiveRuntime"
+
+static OS_RuntimeResult runtime_result (LSTATUS status)
+{
+    return status == ERROR_SUCCESS ? OS_RuntimeResult::Ok : status == ERROR_ACCESS_DENIED ? OS_RuntimeResult::Denied : OS_RuntimeResult::Failed;
+}
+
+// `SOFTWARE\<name>` of the machine, or of the user's key that tests use
+static HKEY runtime_key (const wchar_t* name, wchar_t* out_path, usize capacity)
+{
+    const char* root = os_env("PUPPETXR_ACTIVE_RUNTIME_ROOT");
+    wchar_t     wide_root[256];
+    const b8    test = root && root[0] && os_win_to_wide(root, wide_root, ARRAY_SIZE(wide_root));
+    if (_snwprintf_s(out_path, capacity, _TRUNCATE, L"SOFTWARE\\%ls%ls%ls", test ? wide_root : L"", test ? L"\\" : L"", name) < 0)
+    {
+        out_path[0] = 0;
+    }
+    return test ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
+}
+
+static HKEY khronos_key (wchar_t* out_path, usize capacity)
+{
+    return runtime_key(L"Khronos\\OpenXR\\1", out_path, capacity);
+}
+
+static HKEY previous_key (wchar_t* out_path, usize capacity)
+{
+    return runtime_key(L"puppetxr", out_path, capacity);
+}
+
+static b8 registry_string (HKEY root, const wchar_t* path, const wchar_t* value, wchar_t* out, usize capacity)
+{
+    DWORD size = (DWORD)(capacity * sizeof(wchar_t));
+    return RegGetValueW(root, path, value, RRF_RT_REG_SZ, nullptr, out, &size) == ERROR_SUCCESS && out[0];
+}
+
+static LSTATUS set_registry_string (HKEY root, const wchar_t* path, const wchar_t* value, const wchar_t* text)
+{
+    HKEY    key    = nullptr;
+    LSTATUS status = RegCreateKeyExW(root, path, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (status == ERROR_SUCCESS)
+    {
+        status = RegSetValueExW(key, value, 0, REG_SZ, (const BYTE*)text, (DWORD)((wcslen(text) + 1) * sizeof(wchar_t)));
+        RegCloseKey(key);
+    }
+    return status;
+}
+
+b8 os_active_runtime (char* out_path, usize size)
+{
+    wchar_t    path[512];
+    wchar_t    manifest[OS_MAX_PATH];
+    const HKEY root = khronos_key(path, ARRAY_SIZE(path));
+    return registry_string(root, path, WIN_RUNTIME_VALUE, manifest, ARRAY_SIZE(manifest)) && os_win_from_wide(manifest, out_path, size);
+}
+
+OS_RuntimeResult os_set_active_runtime (const char* manifest, b8 remember)
+{
+    wchar_t wide[OS_MAX_PATH];
+    if (!os_path_is_absolute(manifest) || !os_win_to_wide(manifest, wide, ARRAY_SIZE(wide)))
+    {
+        return OS_RuntimeResult::Failed;
+    }
+    wchar_t path[512];
+    wchar_t previous_path[512];
+    wchar_t current[OS_MAX_PATH];
+    HKEY    root          = khronos_key(path, ARRAY_SIZE(path));
+    HKEY    previous_root = previous_key(previous_path, ARRAY_SIZE(previous_path));
+    if (remember)
+    {
+        LSTATUS status = ERROR_SUCCESS;
+        if (registry_string(root, path, WIN_RUNTIME_VALUE, current, ARRAY_SIZE(current)))
+        {
+            status = set_registry_string(previous_root, previous_path, WIN_PREVIOUS_VALUE, current);
+        }
+        else
+        {
+            // Of an activation someone undid by hand
+            status = RegDeleteKeyValueW(previous_root, previous_path, WIN_PREVIOUS_VALUE);
+            status = status == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : status;
+        }
+        if (status != ERROR_SUCCESS)
+        {
+            return runtime_result(status);
+        }
+    }
+    return runtime_result(set_registry_string(root, path, WIN_RUNTIME_VALUE, wide));
+}
+
+const char* os_elevation_hint ()
+{
+    return "run this from an administrator prompt, the setting is machine-wide";
+}
+
+OS_RuntimeResult os_restore_active_runtime ()
+{
+    wchar_t path[512];
+    wchar_t previous_path[512];
+    wchar_t previous[OS_MAX_PATH];
+    HKEY    root          = khronos_key(path, ARRAY_SIZE(path));
+    HKEY    previous_root = previous_key(previous_path, ARRAY_SIZE(previous_path));
+    LSTATUS status        = ERROR_SUCCESS;
+    if (registry_string(previous_root, previous_path, WIN_PREVIOUS_VALUE, previous, ARRAY_SIZE(previous)) && GetFileAttributesW(previous) != INVALID_FILE_ATTRIBUTES)
+    {
+        status = set_registry_string(root, path, WIN_RUNTIME_VALUE, previous);
+    }
+    else
+    {
+        status = RegDeleteKeyValueW(root, path, WIN_RUNTIME_VALUE);
+        status = status == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : status;
+    }
+    if (status == ERROR_SUCCESS)
+    {
+        RegDeleteKeyW(previous_root, previous_path);
+    }
+    return runtime_result(status);
 }
 
 u32 os_process_id ()

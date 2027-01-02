@@ -61,6 +61,7 @@ puppetxrctl [--target <pid|app|host:port>] [--json] [--timeout <ms>] <command> [
 | command | does |
 |---|---|
 | `list` | running simulators: pid, address, version, app |
+| `runtime [status]`, `runtime activate`, `runtime deactivate`, `runtime path` | the active OpenXR runtime, the one apps use by default; needs no simulator (see Active runtime) |
 | `status` | frame, time, state hash, recording and replay state, controller, room, controls, control mode, profile, refresh rate, color space and local dimming the app chose, `boundary_suppressed`, `mouse_captured` (a click into the mirror window took the mouse) |
 | `pose <device> [x y z [qx qy qz qw]]` | get, or set in stage space; devices `head`, `left`, `right` |
 | `point left\|right <u> <v> [left\|right] [grip <pitch>] [ahead <m>] [at <m>]` | move and turn the hand so a ray starts at the eye (default left) and passes through (u, v) of that eye's screenshot, 0 0 top left, 1 1 bottom right; so a UI element picked from a screenshot is hit at any distance. The ray is the aim pose, or with `grip` the grip turned `pitch` degrees up. A controller's aim pose is the grip turned 60 degrees down, where Meta's OVRPlugin casts its UI ray and its controller pose points (`grip -60` is the same ray without the aim's 5 cm). `ahead` (0 to 10) starts the ray that far from the eye along it, the hand in front of the face rather than in it, for apps that hide a ray starting at the eye. A tracked hand aims from the shoulder through the hand, as on a Quest 3 (`docs/hand-motion.md`, Aim), so its ray crosses the eye's at one point only: `at` (over 0, up to 100, default 1) metres from the eye, where the UI element is; the hand is held as a person reaching towards it, and `ahead` does not apply |
@@ -193,6 +194,35 @@ each `name` and `bytes`, and `builtin`, the built-in names), and
 - When the last client disconnects while paused, the simulator resumes, so a crashed driver
   never leaves the app hanging. A paused driver therefore keeps one connection open
   (`puppetxrctl shell`) instead of one per command.
+
+## Active runtime
+
+`puppetxrctl runtime` shows and changes the runtime the OpenXR loader gives to apps without
+`XR_RUNTIME_JSON`. It works on the machine, not on a simulator (`run_runtime` in
+`tools/puppetxrctl.cpp`, `os_*_active_runtime` in the platform layer).
+
+| command | does |
+|---|---|
+| `runtime`, `runtime status` | the active runtime's manifest, `(missing)` if the file is gone, and puppetxr's own; with `--json` `{"puppetxr","missing","active","manifest"}`, the last two only when there is one |
+| `runtime activate` | makes the puppetxr of this `puppetxrctl` active and remembers the runtime before |
+| `runtime deactivate` | gives the role back to the remembered runtime, or to none if it was uninstalled meanwhile; changes nothing while another runtime is active |
+| `runtime path` | puppetxr's manifest: `XR_RUNTIME_JSON=$(puppetxrctl runtime path) <app>` |
+
+| | where | needs | the runtime before |
+|---|---|---|---|
+| Linux | `$XDG_CONFIG_HOME/openxr/1/active_runtime.json` (`~/.config`), a symbolic link | nothing; with sudo it would be root's | renamed to `<file>.puppetxr-previous` |
+| macOS | `/usr/local/share/openxr/1/active_runtime.json`, a symbolic link | sudo, unless the user owns the directory | as on Linux |
+| Windows | `HKLM\SOFTWARE\Khronos\OpenXR\1`, `ActiveRuntime` | an administrator | `HKLM\SOFTWARE\puppetxr`, `PreviousActiveRuntime`, as `install-runtime.ps1`, so either undoes the other |
+
+- `active_runtime.<arch>.json` is taken over instead where it exists, as the loader prefers it.
+- The manifest is `../share/openxr/1/puppetxr.json` seen from the program, or `../puppetxr-dev.json`
+  in a build tree. The path the program was started by comes before the one links resolve to: a
+  package manager's link stays valid over upgrades. On Linux only the resolved path is known.
+- Another puppetxr (`puppetxr.json`, `puppetxr-dev.json`) is replaced but never remembered.
+- Deactivate before uninstalling; otherwise the loader finds a manifest that is gone.
+- Without the rights it prints what to do, changes nothing and exits with 1.
+- Tests (`RuntimeCommandTest.*`) move the place with `PUPPETXR_ACTIVE_RUNTIME_ROOT`: a directory,
+  on Windows a key below `HKCU\Software`.
 
 ## Server (`src/puppetxr_api.cpp`)
 

@@ -73,7 +73,14 @@ Agents working on this repository: read `AGENTS.md`.
 
 Run an app with it: `XR_RUNTIME_JSON=<prefix>/share/openxr/1/puppetxr.json <your openxr app>`
 (`<prefix>` is `/usr` for the AUR packages, `$(brew --prefix)/opt/puppetxr` for Homebrew, the unpacked folder otherwise). To make it the
-default runtime for every app:
+default runtime for every app, run the `puppetxrctl` of the package or of the folder's `bin`:
+
+```
+puppetxrctl runtime activate      # Windows: from an administrator prompt; macOS: with sudo
+puppetxrctl runtime deactivate    # back to the runtime before, also before uninstalling
+```
+
+Or by hand:
 
 - Linux: `ln -sf <prefix>/share/openxr/1/puppetxr.json ~/.config/openxr/1/active_runtime.json`
 - Windows: `powershell -ExecutionPolicy Bypass -File install-runtime.ps1` in the unpacked folder,

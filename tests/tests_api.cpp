@@ -5,11 +5,18 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_loader_negotiation.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "test_room.h"
 
 // Last: on Windows it brings windows.h, whose near and far macros break zmath.h
 #include "puppetxr.h"
+#if HAVE_WINDOWS
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 extern "C" int puppetxr_header_is_c (void);
 extern "C" XrResult xrNegotiateLoaderRuntimeInterface (const XrNegotiateLoaderInfo* loader_info, XrNegotiateRuntimeRequest* runtime_request);
@@ -2998,3 +3005,259 @@ TEST_F(ApiTest, an_app_without_user_presence_gets_no_presence_events)
     }
     EXPECT_EQ(count, 0u);
 }
+
+//
+// puppetxrctl runtime: on a location of the test's own, never the machine's active runtime
+//
+
+namespace
+{
+
+struct RuntimeCommandTest : ::testing::Test
+{
+    char root[OS_MAX_PATH];  // what PUPPETXR_ACTIVE_RUNTIME_ROOT names
+    char files[OS_MAX_PATH]; // a directory for the manifests of other runtimes
+    char dev_manifest[OS_MAX_PATH];
+    char output[4096];
+
+    void SetUp () override
+    {
+        ASSERT_TRUE(os_create_temp_directory("puppetxr_runtime_", files, sizeof(files)));
+#if HAVE_WINDOWS
+        cstr_format(root, sizeof(root), "puppetxr-test-%u", os_process_id());
+#else
+        cstr_format(root, sizeof(root), "%s/a/openxr/1", files);
+#endif
+        os_set_env("PUPPETXR_ACTIVE_RUNTIME_ROOT", root);
+        os_unset_env("XR_RUNTIME_JSON");
+        cstr_format(dev_manifest, sizeof(dev_manifest), "%s/puppetxr-dev.json", PUPPETXR_TEST_OUTPUT_DIR);
+        native_separators(dev_manifest);
+    }
+
+    void TearDown () override
+    {
+        os_unset_env("PUPPETXR_ACTIVE_RUNTIME_ROOT");
+#if HAVE_WINDOWS
+        wchar_t key[128];
+        ASSERT_GT(swprintf(key, ARRAY_SIZE(key), L"Software\\puppetxr-test-%u", os_process_id()), 0);
+        RegDeleteTreeW(HKEY_CURRENT_USER, key);
+#endif
+        os_delete_tree(files);
+    }
+
+    static void native_separators (char* path)
+    {
+#if HAVE_WINDOWS
+        for (; *path; path++)
+        {
+            *path = *path == '/' ? '\\' : *path;
+        }
+#else
+        UNUSED(path);
+#endif
+    }
+
+    // The manifest of some runtime at files/<name>
+    void other_runtime (const char* name, char* out_path, usize size) const
+    {
+        cstr_format(out_path, size, "%s/%s", files, name);
+        native_separators(out_path);
+        ASSERT_TRUE(os_write_file(out_path, "{}", 2));
+    }
+
+    // `puppetxrctl [--json] runtime <command>`; its exit code, what it printed in `output`
+    i32 runtime (const char* command, b8 json = false)
+    {
+        char output_path[OS_MAX_PATH];
+        cstr_format(output_path, sizeof(output_path), "%s/output.txt", files);
+        const char* argv[] = { PUPPETXR_CTL_PATH, json ? "--json" : "--timeout", json ? "runtime" : "1000", json ? command : "runtime", json ? nullptr : command, nullptr };
+        OS_Process* process   = os_process_spawn(argv, nullptr, output_path);
+        i32         exit_code = -1;
+        if (!process || !os_process_wait(process, 30000, exit_code))
+        {
+            exit_code = -1;
+        }
+        os_process_release(process);
+        u8*   data = nullptr;
+        usize size = 0;
+        output[0]  = 0;
+        if (os_read_file(output_path, &data, &size))
+        {
+            const usize copied = size < sizeof(output) - 1 ? size : sizeof(output) - 1;
+            memory_copy(output, data, copied);
+            output[copied] = 0;
+            os_memory_release(data);
+        }
+        return exit_code;
+    }
+
+    static ::testing::AssertionResult active_is (const char* expected)
+    {
+        char     active[OS_MAX_PATH] = {};
+        const b8 any                 = os_active_runtime(active, sizeof(active));
+        return any == (expected != nullptr) && (!expected || cstr_equal(active, expected)) ? ::testing::AssertionSuccess() : ::testing::AssertionFailure() << "active: " << (any ? active : "none");
+    }
+};
+
+} // namespace
+
+TEST_F(RuntimeCommandTest, activate_and_deactivate_without_another_runtime)
+{
+    EXPECT_EQ(runtime("status"), 0) << output;
+    EXPECT_NE(strstr(output, "none"), nullptr) << output;
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    EXPECT_NE(strstr(output, dev_manifest), nullptr) << output;
+    EXPECT_EQ(runtime("activate"), 0) << "a second time changes nothing: " << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(nullptr));
+    EXPECT_EQ(runtime("deactivate"), 0) << output;
+}
+
+TEST_F(RuntimeCommandTest, deactivate_gives_the_role_back_to_the_runtime_before)
+{
+    char other[OS_MAX_PATH];
+    other_runtime("other.json", other, sizeof(other));
+    ASSERT_EQ(os_set_active_runtime(other, true), OS_RuntimeResult::Ok);
+    ASSERT_TRUE(active_is(other));
+    EXPECT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(other)) << "another runtime's role is not ours to take away";
+
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(other));
+}
+
+// An upgrade leaves the manifest of the release before behind; that one must not come back
+TEST_F(RuntimeCommandTest, another_puppetxr_is_replaced_but_not_remembered)
+{
+    char other[OS_MAX_PATH];
+    char old_release[OS_MAX_PATH];
+    other_runtime("other.json", other, sizeof(other));
+    other_runtime("puppetxr.json", old_release, sizeof(old_release));
+    ASSERT_EQ(os_set_active_runtime(other, true), OS_RuntimeResult::Ok);
+    ASSERT_EQ(os_set_active_runtime(old_release, true), OS_RuntimeResult::Ok);
+    os_delete_file(old_release);
+    EXPECT_EQ(runtime("status"), 0) << output;
+    EXPECT_NE(strstr(output, "missing"), nullptr) << output;
+
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(other));
+}
+
+TEST_F(RuntimeCommandTest, a_runtime_uninstalled_meanwhile_does_not_come_back)
+{
+    char other[OS_MAX_PATH];
+    other_runtime("other.json", other, sizeof(other));
+    ASSERT_EQ(os_set_active_runtime(other, true), OS_RuntimeResult::Ok);
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    os_delete_file(other);
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(nullptr));
+}
+
+TEST_F(RuntimeCommandTest, status_as_json_and_path)
+{
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    ASSERT_EQ(runtime("status", true), 0) << output;
+    JsonParser* parser = json_parse_from_string(output);
+    ASSERT_NE(parser, nullptr) << output;
+    defer { json_release(parser); };
+    const JsonValue root_value          = json_get_root(parser);
+    char            active[OS_MAX_PATH] = {};
+    b8              is_puppetxr         = false;
+    EXPECT_TRUE(json_find_string(root_value, "active", active, nullptr, sizeof(active)));
+    EXPECT_STREQ(active, dev_manifest);
+    EXPECT_TRUE(json_find_bool(root_value, "puppetxr", is_puppetxr));
+    EXPECT_TRUE(is_puppetxr);
+
+    ASSERT_EQ(runtime("path"), 0) << output;
+    char expected[OS_MAX_PATH];
+    cstr_format(expected, sizeof(expected), "%s\n", dev_manifest);
+#if HAVE_WINDOWS
+    cstr_format(expected, sizeof(expected), "%s\r\n", dev_manifest);
+    EXPECT_TRUE(cstr_equal(output, expected) || (cstr_length(output) + 1 == cstr_length(expected) && strstr(output, dev_manifest) == output)) << output;
+#else
+    EXPECT_STREQ(output, expected);
+#endif
+    EXPECT_EQ(runtime("nonsense"), 2);
+}
+
+#if !HAVE_WINDOWS
+// The loader prefers the file named after the architecture, so that one has to be taken over
+TEST_F(RuntimeCommandTest, the_file_of_the_architecture_is_taken_over_and_given_back)
+{
+#if defined(__x86_64__)
+    const char* arch = "x86_64";
+#else
+    const char* arch = "aarch64";
+#endif
+    char path[OS_MAX_PATH];
+    ASSERT_TRUE(os_create_directories(root));
+    cstr_format(path, sizeof(path), "%s/active_runtime.%s.json", root, arch);
+    ASSERT_TRUE(os_write_file(path, "{}", 2)); // a plain file, as some runtimes install it
+    ASSERT_TRUE(active_is(path));
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(path));
+}
+
+// With sudo on macOS root creates the directories, and the apps of every user read them
+TEST_F(RuntimeCommandTest, created_directories_are_readable_by_others)
+{
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    struct stat info = {};
+    ASSERT_EQ(stat(root, &info), 0);
+    EXPECT_EQ(info.st_mode & 0777, 0755u);
+}
+
+TEST_F(RuntimeCommandTest, a_refused_change_says_what_to_do_and_changes_nothing)
+{
+    if (geteuid() == 0)
+    {
+        GTEST_SKIP() << "root may write everywhere";
+    }
+    char other[OS_MAX_PATH];
+    other_runtime("other.json", other, sizeof(other));
+    ASSERT_EQ(os_set_active_runtime(other, true), OS_RuntimeResult::Ok);
+    ASSERT_EQ(chmod(root, 0555), 0);
+    EXPECT_EQ(runtime("activate"), 1);
+    EXPECT_NE(strstr(output, "sudo"), nullptr) << output;
+    EXPECT_TRUE(active_is(other));
+    ASSERT_EQ(chmod(root, 0755), 0);
+}
+#endif
+
+#if HAVE_LINUX
+TEST_F(RuntimeCommandTest, linux_reads_the_user_file_before_the_system_one)
+{
+    char config[OS_MAX_PATH];
+    char system[OS_MAX_PATH];
+    char system_dir[OS_MAX_PATH];
+    char system_file[OS_MAX_PATH];
+    cstr_format(config, sizeof(config), "%s/config", files);
+    cstr_format(system, sizeof(system), "%s/nowhere:%s/xdg", files, files);
+    cstr_format(system_dir, sizeof(system_dir), "%s/xdg/openxr/1", files);
+    cstr_format(system_file, sizeof(system_file), "%s/active_runtime.json", system_dir);
+    ASSERT_TRUE(os_create_directories(system_dir));
+    ASSERT_TRUE(os_write_file(system_file, "{}", 2));
+    os_unset_env("PUPPETXR_ACTIVE_RUNTIME_ROOT");
+    os_set_env("XDG_CONFIG_HOME", config);
+    os_set_env("XDG_CONFIG_DIRS", system);
+    defer {
+        os_unset_env("XDG_CONFIG_HOME");
+        os_unset_env("XDG_CONFIG_DIRS");
+    };
+    EXPECT_TRUE(active_is(system_file));
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(system_file));
+}
+#endif

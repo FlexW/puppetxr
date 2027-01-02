@@ -382,8 +382,9 @@ tools\dist\dist.ps1 -NoTests   # build, DLL check only, package
 
 Users unpack the zip anywhere and run `powershell -ExecutionPolicy Bypass -File
 install-runtime.ps1` from an administrator prompt: it makes the unpacked puppetxr the active
-runtime and remembers the previous one; `-Uninstall` gives the role back. Only 64-bit apps see
-it (32-bit apps read `WOW6432Node`, and there is no 32-bit build).
+runtime and remembers the previous one; `-Uninstall` gives the role back. `bin\puppetxrctl runtime
+activate` and `deactivate` do the same (docs/control-cli.md, Active runtime).
+Only 64-bit apps see it (32-bit apps read `WOW6432Node`, and there is no 32-bit build).
 
 ## Releasing
 
@@ -486,8 +487,8 @@ override with `-DPUPPETXR_ACTIVE_RUNTIME_DIR=~/.config/openxr/1` for a per-user 
 to the manifest; on macOS `/usr/local/share/openxr/1/active_runtime.json`, the only one its
 loader reads. It replaces whatever runtime was active, so it is off by default. On
 Windows the active runtime is the registry value
-`HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime`; set it to the manifest path by hand
-or use `XR_RUNTIME_JSON`.
+`HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime`. After installing, `puppetxrctl runtime activate`
+does it on every platform and can be undone (docs/control-cli.md, Active runtime).
 
 | Option | Default | Effect |
 |---|---|---|
