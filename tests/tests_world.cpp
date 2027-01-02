@@ -1722,14 +1722,14 @@ TEST_F(ModelTest, a_gltf_with_files_or_data_uris_packs_like_its_glb)
     EXPECT_FALSE(w_pack_model_file("/nonexistent/puppetxr/model.glb", other));
 }
 
-// External glTF URIs must stay within the document's directory and reject parent-directory traversal
-TEST_F(ModelTest, a_gltf_rejects_parent_directory_uris)
+// Models may share files above their own directory, such as ../textures/wood.png
+TEST_F(ModelTest, a_gltf_reads_files_in_parent_directories)
 {
     u8 bin[CUBE_BIN_SIZE];
     cube_bin(bin);
 
     char dir[OS_MAX_PATH];
-    ASSERT_TRUE(os_create_temp_directory("puppetxr_model_traverse", dir, sizeof(dir)));
+    ASSERT_TRUE(os_create_temp_directory("puppetxr_model_parent", dir, sizeof(dir)));
     defer { os_delete_tree(dir); };
     char sub[OS_MAX_PATH];
     cstr_format(sub, sizeof(sub), "%s/sub", dir);
@@ -1738,41 +1738,35 @@ TEST_F(ModelTest, a_gltf_rejects_parent_directory_uris)
     cstr_format(nested, sizeof(nested), "%s/nested", sub);
     ASSERT_TRUE(os_create_directory(nested));
 
-    char secret[OS_MAX_PATH];
-    cstr_format(secret, sizeof(secret), "%s/secret.bin", dir);
-    ASSERT_TRUE(os_write_file(secret, bin, sizeof(bin)));
+    char shared[OS_MAX_PATH];
+    cstr_format(shared, sizeof(shared), "%s/shared.bin", dir);
+    ASSERT_TRUE(os_write_file(shared, bin, sizeof(bin)));
     char local[OS_MAX_PATH];
     cstr_format(local, sizeof(local), "%s/cube.bin", sub);
     ASSERT_TRUE(os_write_file(local, bin, sizeof(bin)));
 
-    const char* bad_uris[] = {
-        "../secret.bin",
-        "%2e%2e/secret.bin",
-        "nested/../../secret.bin",
-        "\\u002e\\u002e/secret.bin",
-        "..\\\\secret.bin",
+    const char* uris[] = {
+        "./cube.bin",
+        "nested/../cube.bin",
+        "../shared.bin",
+        "%2e%2e/shared.bin",
+        "nested/../../shared.bin",
+        "\\u002e\\u002e/shared.bin",
+        "..\\/shared.bin",
     };
     Array<u8> packed = {};
     defer { packed.release(); };
-    for (const char* bad : bad_uris)
+    for (const char* uri : uris)
     {
         char replacement[256];
-        cstr_format(replacement, sizeof(replacement), "{\"byteLength\":308,\"uri\":\"%s\"}", bad);
+        cstr_format(replacement, sizeof(replacement), "{\"byteLength\":308,\"uri\":\"%s\"}", uri);
         char json[4096];
         replaced(CUBE_JSON, "{\"byteLength\":308}", replacement, json);
         char gltf[OS_MAX_PATH];
-        cstr_format(gltf, sizeof(gltf), "%s/bad.gltf", sub);
+        cstr_format(gltf, sizeof(gltf), "%s/cube.gltf", sub);
         ASSERT_TRUE(os_write_file(gltf, json, strlen(json)));
-        EXPECT_FALSE(w_pack_model_file(gltf, packed)) << "URI escaped directory: " << bad;
+        EXPECT_TRUE(w_pack_model_file(gltf, packed)) << uri;
     }
-
-    // A normal relative path inside the directory still works
-    char json[4096];
-    replaced(CUBE_JSON, "{\"byteLength\":308}", "{\"byteLength\":308,\"uri\":\"./cube.bin\"}", json);
-    char gltf[OS_MAX_PATH];
-    cstr_format(gltf, sizeof(gltf), "%s/ok.gltf", sub);
-    ASSERT_TRUE(os_write_file(gltf, json, strlen(json)));
-    EXPECT_TRUE(w_pack_model_file(gltf, packed));
 }
 
 TEST_F(ModelTest, nodes_place_their_meshes)

@@ -1306,20 +1306,6 @@ static b8 read_uri (W_Gltf& gltf, const JsonValue& value, const u8*& out_data, u
         LOG_ERROR("Model: %s names a file but has no directory to find it in", n ? name : "a URI");
         return false;
     }
-    for (const char* seg = name; *seg;)
-    {
-        const char* end = seg;
-        while (*end && *end != '/' && *end != '\\')
-        {
-            end++;
-        }
-        if (end - seg == 2 && seg[0] == '.' && seg[1] == '.')
-        {
-            LOG_ERROR("Model: URI %s leaves its directory", name);
-            return false;
-        }
-        seg = *end ? end + 1 : end;
-    }
     char path[OS_MAX_PATH];
     if (cstr_format(path, sizeof(path), "%s/%s", gltf.dir, name) >= sizeof(path))
     {
