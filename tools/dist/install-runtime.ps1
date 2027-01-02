@@ -18,6 +18,29 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Run this from an administrator PowerShell: the active runtime is a machine-wide setting.'
 }
 
+# The name in the manifest tells; of a release that is gone only the file name is left
+function Test-PuppetxrManifest
+{
+    param([string]$Path)
+    $name = $null
+    if (Test-Path -LiteralPath $Path)
+    {
+        try
+        {
+            $name = (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).runtime.name
+        }
+        catch
+        {
+            Write-Verbose "No JSON in $Path"
+        }
+    }
+    if ($name)
+    {
+        return $name -ceq 'puppetxr'
+    }
+    return (Split-Path $Path -Leaf) -in 'puppetxr.json', 'puppetxr-dev.json'
+}
+
 $current = (Get-ItemProperty -Path $khronos -Name ActiveRuntime -ErrorAction SilentlyContinue).ActiveRuntime
 
 if ($Uninstall)
@@ -53,7 +76,7 @@ if ($current -eq $manifest)
 }
 # Another puppetxr release is never remembered, so installing one over another still gives the role
 # back to the runtime from before
-if ($current -and (Split-Path $current -Leaf) -notin 'puppetxr.json', 'puppetxr-dev.json')
+if ($current -and -not (Test-PuppetxrManifest $current))
 {
     if (-not (Test-Path $saved))
     {

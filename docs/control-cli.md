@@ -218,7 +218,8 @@ each `name` and `bytes`, and `builtin`, the built-in names), and
 - The manifest is `../share/openxr/1/puppetxr.json` seen from the program, or `../puppetxr-dev.json`
   in a build tree. The path the program was started by comes before the one links resolve to: a
   package manager's link stays valid over upgrades. On Linux only the resolved path is known.
-- Another puppetxr (`puppetxr.json`, `puppetxr-dev.json`) is replaced but never remembered.
+- Another puppetxr is replaced but never remembered: a manifest that names its runtime `puppetxr`,
+  or, when the file is gone, one called `puppetxr.json` or `puppetxr-dev.json`.
 - Deactivate before uninstalling; otherwise the loader finds a manifest that is gone.
 - Without the rights it prints what to do, changes nothing and exits with 1.
 - Tests (`RuntimeCommandTest.*`) move the place with `PUPPETXR_ACTIVE_RUNTIME_ROOT`: a directory,

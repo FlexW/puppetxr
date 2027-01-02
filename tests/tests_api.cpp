@@ -3150,6 +3150,22 @@ TEST_F(RuntimeCommandTest, another_puppetxr_is_replaced_but_not_remembered)
     EXPECT_TRUE(active_is(other));
 }
 
+// The name inside the manifest tells, not the file's: another runtime may call its file the same
+TEST_F(RuntimeCommandTest, another_runtime_with_our_file_name_is_remembered)
+{
+    char        other[OS_MAX_PATH];
+    const char* json = "{\"file_format_version\":\"1.0.0\",\"runtime\":{\"name\":\"other\",\"library_path\":\"other.dll\"}}";
+    other_runtime("puppetxr.json", other, sizeof(other));
+    ASSERT_TRUE(os_write_file(other, json, cstr_length(json)));
+    ASSERT_EQ(os_set_active_runtime(other, true), OS_RuntimeResult::Ok);
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(other));
+    ASSERT_EQ(runtime("activate"), 0) << output;
+    EXPECT_TRUE(active_is(dev_manifest));
+    ASSERT_EQ(runtime("deactivate"), 0) << output;
+    EXPECT_TRUE(active_is(other));
+}
+
 TEST_F(RuntimeCommandTest, a_runtime_uninstalled_meanwhile_does_not_come_back)
 {
     char other[OS_MAX_PATH];

@@ -1596,9 +1596,22 @@ static i32 run_shell (CTL_Connection& connection, CTL_Simulator& simulator, cons
     return status;
 }
 
-// A release's manifest, or the one a build tree has for development; what install-runtime.ps1 tells by
+// The name in the manifest tells. Of a release that is gone, or a manifest without the optional
+// name, only the file name is left. install-runtime.ps1 tells by the same.
 static b8 is_puppetxr_manifest (const char* path)
 {
+    JsonParser* parser = os_file_exists(path) ? json_parse_from_file(path) : nullptr;
+    if (parser)
+    {
+        char            runtime_name[128] = {};
+        const JsonValue runtime           = json_find(json_get_root(parser), "runtime");
+        const b8        named             = json_is_object(runtime) && json_find_string(runtime, "name", runtime_name, nullptr, sizeof(runtime_name)) && runtime_name[0];
+        json_release(parser);
+        if (named)
+        {
+            return cstr_equal(runtime_name, "puppetxr");
+        }
+    }
     const char* name = path;
     for (const char* at = path; *at; at++)
     {
