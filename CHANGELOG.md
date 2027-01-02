@@ -7,6 +7,8 @@ config start with **Breaking:**.
 
 ## Unreleased
 
+## 0.3.2 - 2027-01-02
+
 - macOS: Homebrew, `brew install flexw/puppetxr/puppetxr`, with bottles for Apple silicon on macOS 15 and later; macOS 14 builds from source.
 - `puppetxrctl runtime activate` makes PuppetXR the OpenXR runtime of every app and `runtime deactivate` gives the role back to the one before, on Linux, Windows and macOS; `runtime` shows the active one and `runtime path` the manifest for `XR_RUNTIME_JSON` (`docs/control-cli.md`, Active runtime).
 - The folder in the Windows zip is `puppetxr-windows-x64`, without the version, so an upgrade in place keeps the active runtime valid.
