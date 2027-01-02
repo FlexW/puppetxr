@@ -225,13 +225,15 @@ update_winget()
     local tree
     local commit
     local file
+    local blob
     local answer
 
     command -v gh > /dev/null || fail "no gh: the pull request is opened with the GitHub CLI"
     command -v unzip > /dev/null || fail "no unzip"
     login=$(gh api user --jq .login) || fail "gh is not logged in"
     work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
+    # Out of it first: Windows does not delete the current directory
+    trap 'cd / && rm -rf "$work"' EXIT
 
     # A draft's files are not public, so this also checks that the release is published
     curl -fsSL -o "$work/SHA256SUMS" "$url/SHA256SUMS" || fail "no published release $tag"
@@ -263,9 +265,13 @@ update_winget()
     gh repo view "$login/winget-pkgs" > /dev/null 2>&1 || gh repo fork "$upstream" --clone=false
     gh repo sync "$login/winget-pkgs" --source "$upstream" --branch master
     base=$(gh api "repos/$login/winget-pkgs/git/ref/heads/master" --jq .object.sha)
-    for file in "$work"/manifests/*.yaml
+    # Relative paths: Git Bash does not translate a /tmp path behind the @ for gh, a Windows program
+    cd "$work/manifests"
+    for file in *.yaml
     do
-        fields+=(-f "tree[][path]=$path/$version/$(basename "$file")" -f "tree[][mode]=100644" -f "tree[][type]=blob" -F "tree[][content]=@$file")
+        # Not the content in the tree: gh takes all -f before any -F and would put it in entries of its own
+        blob=$(gh api "repos/$login/winget-pkgs/git/blobs" -F "content=@$file" --jq .sha)
+        fields+=(-f "tree[][path]=$path/$version/$file" -f "tree[][mode]=100644" -f "tree[][type]=blob" -f "tree[][sha]=$blob")
     done
     tree=$(gh api "repos/$login/winget-pkgs/git/commits/$base" --jq .tree.sha)
     tree=$(gh api "repos/$login/winget-pkgs/git/trees" -f "base_tree=$tree" "${fields[@]}" --jq .sha)

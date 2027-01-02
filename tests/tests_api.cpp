@@ -1463,9 +1463,12 @@ TEST_F(ApiControlTest, many_requests_in_one_send_are_all_answered)
     }
     ASSERT_EQ(offset, lines.length);
 
-    u32  replies  = 0;
-    char buffer[4096];
-    for (u32 i = 0; i < 100 && replies < count; i++)
+    // Bounded by time: headless frames take microseconds, so a busy machine delivers later than any
+    // number of them
+    u32       replies  = 0;
+    char      buffer[4096];
+    const u64 deadline = os_monotonic_ns() + 10000000000ull;
+    while (replies < count && os_monotonic_ns() < deadline)
     {
         frame();
         usize received = 0;
